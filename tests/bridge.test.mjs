@@ -36,7 +36,37 @@ function makeTarget(id, name, { isStage = false, scripts = 5, blocksPerScript = 
     id,
     name,
     isStage,
-    getName: () => name,
+    getName() {
+      return this.name;
+    },
+    setName(n) {
+      this.name = n;
+    },
+    setXY(x, y) {
+      this.x = x;
+      this.y = y;
+    },
+    setDirection(d) {
+      this.direction = d;
+    },
+    setSize(s) {
+      this.size = s;
+    },
+    setVisible(v) {
+      this.visible = v;
+    },
+    setRotationStyle(r) {
+      this.rotationStyle = r;
+    },
+    setDraggable(v) {
+      this.draggable = v;
+    },
+    goToFront() {
+      this._front = true;
+    },
+    goForwardLayers(n) {
+      this._layerDelta = n;
+    },
     x: 0,
     y: 0,
     direction: 90,
@@ -419,4 +449,40 @@ test('EditorBridge：列表项增删改清', () => {
   assert.deepEqual(stage.variables.items.value, []);
   assert.throws(() => bridge.listDeleteItem('stage', '背包', 1), /越界/);
   assert.throws(() => bridge.listAddItem('stage', '不存在', 'x'), /找不到列表/);
+});
+
+test('EditorBridge：setSpriteProps / renameSprite', () => {
+  const stage = makeTarget('stage', 'Stage', { isStage: true, scripts: 0, blocksPerScript: 0 });
+  const a = makeTarget('a', '角色A', { scripts: 0, blocksPerScript: 0 });
+  const b = makeTarget('b', '角色B', { scripts: 0, blocksPerScript: 0 });
+  const bridge = new EditorBridge(makeVm([stage, a, b]));
+
+  const res = bridge.setSpriteProps('a', {
+    x: 10,
+    y: 20,
+    size: 150,
+    visible: false,
+    rotationStyle: 'left-right',
+    draggable: true,
+    layerOrder: 'front'
+  });
+  assert.equal(res.ok, true);
+  assert.equal(a.x, 10);
+  assert.equal(a.y, 20);
+  assert.equal(a.size, 150);
+  assert.equal(a.visible, false);
+  assert.equal(a.rotationStyle, 'left-right');
+  assert.equal(a.draggable, true);
+  assert.equal(a._front, true);
+  assert.equal(bridge.setSpriteProps('a', { layerOrder: 'backward' }).changed.layerOrder, 'backward');
+  assert.equal(a._layerDelta, -1);
+
+  assert.throws(() => bridge.setSpriteProps('stage', { x: 1 }), /舞台/);
+  assert.throws(() => bridge.setSpriteProps('a', { size: 0 }), /size/);
+  assert.throws(() => bridge.setSpriteProps('a', {}), /至少需要/);
+
+  assert.equal(bridge.renameSprite('b', '新名字').name, '新名字');
+  assert.equal(b.name, '新名字');
+  assert.throws(() => bridge.renameSprite('b', '角色A'), /已存在/);
+  assert.throws(() => bridge.renameSprite('stage', 'x'), /不能重命名舞台/);
 });

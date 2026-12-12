@@ -193,6 +193,7 @@ export function buildSystemPrompt(agent, runtimeFlags) {
     '- 列表增删改用 listAddItem / listDeleteItem / listReplaceItem / listClear（位置从 1 开始）。',
     '- 造型：新增用 addCostumeFromSvg（传完整 SVG 字符串），修改已有造型用 updateCostumeSvg（costumeIndex 从 0 开始），删除造型用 deleteCostume。',
     '- 角色：创建用 createSprite（可带初始造型 SVG 数组），删除用 deleteSprite，切换用 switchTarget。',
+    '- 角色属性（坐标/方向/大小/显示/旋转方式/可拖动/层级）用 setSpriteProps 一次批量设置；重命名角色用 renameSprite。',
     '- 变量/列表：创建用 createVariable（isList=false）或 createList（列表），删除用 deleteVariable / deleteList；修改变量/列表值用 setVariableValue（变量传标量、列表传数组）。',
     '- 自定义积木：删除用 deleteCustomBlock（proccode 匹配，连带删除定义/原型/调用块）。',
     '- 输入槽再编辑：用 setBlockInput 修改积木输入槽内部内容（标量自动生成 shadow；{blocks:[...]} 整体替换内嵌子块，如把数值槽换成布尔积木、把变量槽换成自定义积木胶囊）。',

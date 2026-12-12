@@ -1083,6 +1083,56 @@ const TOOLS = {
     run: (bridge, args) => bridge.switchTarget(args.targetId)
   },
 
+  setSpriteProps: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'setSpriteProps',
+        description: '批量设置角色属性：x/y、direction、size、visible、rotationStyle、draggable、layerOrder（front/back/forward/backward）。只传需要改的字段，改完舞台与属性面板同步。',
+        parameters: {
+          type: 'object',
+          properties: {
+            targetId: { type: 'string', description: '角色 id（来自 getProjectOverview）' },
+            x: { type: 'number', description: '可选，x 坐标' },
+            y: { type: 'number', description: '可选，y 坐标' },
+            direction: { type: 'number', description: '可选，方向（90=右）' },
+            size: { type: 'number', description: '可选，大小百分比（>0）' },
+            visible: { type: 'boolean', description: '可选，是否显示' },
+            rotationStyle: { type: 'string', enum: ['all around', 'left-right', "don't rotate"], description: '可选，旋转方式' },
+            draggable: { type: 'boolean', description: '可选，是否可拖动' },
+            layerOrder: { type: 'string', enum: ['front', 'back', 'forward', 'backward'], description: '可选，层级调整' }
+          },
+          required: ['targetId'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => {
+      const { targetId, ...props } = args;
+      return bridge.setSpriteProps(targetId, props);
+    }
+  },
+
+  renameSprite: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'renameSprite',
+        description: '重命名角色（不能改舞台）。会自动检查重名并刷新角色列表与相关显示。',
+        parameters: {
+          type: 'object',
+          properties: {
+            targetId: { type: 'string', description: '角色 id' },
+            newName: { type: 'string', description: '新角色名' }
+          },
+          required: ['targetId', 'newName'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.renameSprite(args.targetId, args.newName)
+  },
+
   askUser: {
     schema: {
       type: 'function',
@@ -1221,5 +1271,7 @@ export const PROJECT_TOOL_NAMES = new Set([
   'deleteCustomBlock',
   'setBlockInput',
   'cleanUpBlocks',
-  'switchTarget'
+  'switchTarget',
+  'setSpriteProps',
+  'renameSprite'
 ]);

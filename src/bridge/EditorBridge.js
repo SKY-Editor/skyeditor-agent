@@ -2532,6 +2532,107 @@ export default class EditorBridge {
   }
 
   /**
+   * 批量设置角色属性（M1-12）：x/y/direction/size/visible/rotationStyle/draggable/layerOrder。
+   * 全部走 RenderedTarget 官方 setter，改完请求重绘并刷新属性面板。
+   */
+  setSpriteProps(targetId, props = {}) {
+    const target = this.getTargetById(this.resolveTargetId(targetId));
+    if (!target) throw new Error(`找不到角色: ${targetId}`);
+    if (target.isStage) throw new Error('舞台不支持角色属性修改；背景请用背景管理工具');
+    const changed = {};
+    if (props.x !== undefined || props.y !== undefined) {
+      const x = props.x !== undefined ? Number(props.x) : Number(target.x);
+      const y = props.y !== undefined ? Number(props.y) : Number(target.y);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error('x/y 必须是数字');
+      target.setXY(x, y);
+      changed.x = x;
+      changed.y = y;
+    }
+    if (props.direction !== undefined) {
+      const d = Number(props.direction);
+      if (!Number.isFinite(d)) throw new Error('direction 必须是数字');
+      target.setDirection(d);
+      changed.direction = d;
+    }
+    if (props.size !== undefined) {
+      const s = Number(props.size);
+      if (!Number.isFinite(s) || s <= 0) throw new Error('size 必须是大于 0 的数字');
+      target.setSize(s);
+      changed.size = s;
+    }
+    if (props.visible !== undefined) {
+      target.setVisible(!!props.visible);
+      changed.visible = !!props.visible;
+    }
+    if (props.rotationStyle !== undefined) {
+      const rs = String(props.rotationStyle);
+      if (!['all around', 'left-right', "don't rotate"].includes(rs)) {
+        throw new Error(`rotationStyle 仅支持 all around / left-right / don't rotate，收到：${rs}`);
+      }
+      target.setRotationStyle(rs);
+      changed.rotationStyle = rs;
+    }
+    if (props.draggable !== undefined) {
+      target.setDraggable(!!props.draggable);
+      changed.draggable = !!props.draggable;
+    }
+    if (props.layerOrder !== undefined) {
+      const order = String(props.layerOrder);
+      if (order === 'front') target.goToFront();
+      else if (order === 'back') {
+        if (typeof target.goForwardLayers === 'function') target.goForwardLayers(-999);
+        else throw new Error('当前 target 不支持层级调整');
+      } else if (order === 'forward') target.goForwardLayers(1);
+      else if (order === 'backward') target.goForwardLayers(-1);
+      else throw new Error('layerOrder 支持 front/back/forward/backward');
+      changed.layerOrder = order;
+    }
+    if (Object.keys(changed).length === 0) {
+      throw new Error('setSpriteProps 至少需要 x/y/direction/size/visible/rotationStyle/draggable/layerOrder 中的一个');
+    }
+    const runtime = this.getRuntime();
+    if (typeof runtime.requestRedraw === 'function') runtime.requestRedraw();
+    this.vm.emitTargetsUpdate();
+    this.invalidateProjectCache();
+    return {
+      ok: true,
+      targetId: target.id,
+      name: target.getName ? target.getName() : target.name,
+      changed,
+      state: {
+        x: target.x,
+        y: target.y,
+        direction: target.direction,
+        size: target.size,
+        visible: target.visible,
+        rotationStyle: target.rotationStyle,
+        draggable: target.draggable
+      }
+    };
+  }
+
+  /** 重命名角色（M1-13）：检查重名，同步角色列表与引用显示。 */
+  renameSprite(targetId, newName) {
+    const target = this.getTargetById(this.resolveTargetId(targetId));
+    if (!target) throw new Error(`找不到角色: ${targetId}`);
+    if (target.isStage) throw new Error('不能重命名舞台');
+    const name = String(newName == null ? '' : newName).trim();
+    if (!name) throw new Error('角色名不能为空');
+    const oldName = target.getName ? target.getName() : target.name;
+    if (name === oldName) return { ok: true, unchanged: true, id: target.id, name };
+    const dup = (this.getRuntime().targets || []).find(
+      t => t.id !== target.id && !t.isStage && (t.getName ? t.getName() : t.name) === name
+    );
+    if (dup) throw new Error(`角色名已存在：${name}`);
+    if (typeof target.setName === 'function') target.setName(name);
+    else if (target.sprite) target.sprite.name = name;
+    this.vm.emitTargetsUpdate();
+    this.vm.emitWorkspaceUpdate();
+    this.invalidateProjectCache();
+    return { ok: true, id: target.id, oldName, name };
+  }
+
+  /**
    * 创建新角色（sprite）。costumes 可选初始造型 SVG 数组；缺省生成默认圆点造型。
    */
   async createSprite(name, x = 0, y = 0, costumes = []) {
