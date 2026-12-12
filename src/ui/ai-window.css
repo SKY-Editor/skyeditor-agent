@@ -6204,3 +6204,64 @@ html[data-ui-dark="true"] .sea-set ::-webkit-scrollbar-thumb:active {
   width: 0;
   height: 0;
 }
+
+/* ---------- 工具截图（M0-06）：缩略图 + 放大遮罩 ---------- */
+.sea-shot-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 2px 0 8px;
+}
+.sea-shot-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.sea-shot-thumb-btn {
+  width: 168px;
+  height: 96px;
+  padding: 0;
+  border: 1px solid var(--sea-line);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--sea-bg-card);
+  cursor: zoom-in;
+  transition: border-color 160ms var(--sea-ease, ease);
+}
+.sea-shot-thumb-btn:hover {
+  border-color: var(--sea-fg-faint);
+}
+.sea-shot-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.sea-shot-meta {
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: var(--sea-fg-faint);
+}
+.sea-shot-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  padding: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.62);
+  cursor: zoom-out;
+}
+.sea-shot-full {
+  max-width: 86vw;
+  max-height: 86vh;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.35);
+}
+@media (prefers-reduced-motion: reduce) {
+  .sea-shot-thumb-btn {
+    transition: none;
+  }
+}

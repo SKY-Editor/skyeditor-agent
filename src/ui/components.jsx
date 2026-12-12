@@ -1275,6 +1275,7 @@ export function ToolBox({ block, done }) {
       <div className={`sea-collapse${open ? ' sea-collapse-open' : ''}`}>
         <div className="sea-collapse-inner">
           <div className="sea-sub-body">
+            {tc && <ShotList artifacts={tc.artifacts} />}
             {tc && Array.isArray(tc.blocks) && tc.blocks.length > 0 ? (
               <BlocksCard tc={tc} />
             ) : (
@@ -1295,8 +1296,53 @@ function toolSummary(tc) {
     const ok = tc.deleted.filter(d => d.deleted).length;
     return `删除 ${ok} 块积木`;
   }
+  if (Array.isArray(tc.artifacts) && tc.artifacts.some(a => a && a.type === 'image')) return '舞台截图';
   if (tc.ok) return '完成';
   return '';
+}
+
+// ---------- 工具截图（M0-06）：缩略图 + 点击放大 ----------
+export function ShotCard({ artifact }) {
+  const [open, setOpen] = useState(false);
+  const src = artifact && (artifact.dataUrl || artifact.url);
+  if (!src) return null;
+  return (
+    <div className="sea-shot-card">
+      <button type="button" className="sea-shot-thumb-btn" onClick={() => setOpen(true)} title="点击放大">
+        <img className="sea-shot-thumb" src={src} alt="舞台截图" />
+      </button>
+      <div className="sea-shot-meta">舞台截图 · 点击放大</div>
+      {open && (
+        <div
+          className="sea-shot-lightbox"
+          role="dialog"
+          aria-modal="true"
+          aria-label="舞台截图"
+          onClick={() => setOpen(false)}
+        >
+          <img
+            className="sea-shot-full"
+            src={src}
+            alt="舞台截图（放大）"
+            onClick={e => e.stopPropagation()}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ShotList({ artifacts }) {
+  if (!Array.isArray(artifacts)) return null;
+  const images = artifacts.filter(a => a && a.type === 'image' && (a.dataUrl || a.url));
+  if (!images.length) return null;
+  return (
+    <div className="sea-shot-list">
+      {images.map((a, i) => (
+        <ShotCard key={i} artifact={a} />
+      ))}
+    </div>
+  );
 }
 
 // ---------- 对话内选择框小框（askUser 工具）：选项 + 提交 + 自定义输入，提交后折叠 ----------

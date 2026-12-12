@@ -951,6 +951,8 @@ export default function AIWindow({ bridge, windowEngine, chrome, onClose }) {
         // 开启 → 模型原生支持则展示自带思考链，否则走伪思考分支（真实链路，非 mock）
         deepThinkEnabled: roundFlags.deepThink,
         deepThinkSupported: agent.deepThinkSupported,
+        // 视觉能力：决定工具截图是否作为 image_url 多模态输入真实送进模型（M0-06）
+        visionEnabled: vision,
         // 智能搜索：由输入框胶囊真实控制工具集（关闭时检索类工具既不进 schema 也无法执行）
         smartSearchEnabled: roundFlags.smartSearch,
         runtimeFlags: {
@@ -1002,6 +1004,7 @@ export default function AIWindow({ bridge, windowEngine, chrome, onClose }) {
                   ...(raw && Array.isArray(raw.detailed) ? { blocks: raw.detailed } : {}),
                   ...(raw && raw.added ? { addedCount: raw.added.length } : {}),
                   ...(raw && raw.deleted ? { deleted: raw.deleted } : {}),
+                  ...(raw && Array.isArray(raw.artifacts) && raw.artifacts.length ? { artifacts: raw.artifacts } : {}),
                   ...(raw && raw.ok !== undefined ? { ok: raw.ok } : {})
                 }
               };

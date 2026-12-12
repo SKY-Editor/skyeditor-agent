@@ -4,6 +4,7 @@
  */
 import { sendChatCompletion } from './providerAdapters.js';
 import { executeTool, buildToolSchemas, AskUserError, PROJECT_TOOL_NAMES } from '../tools/index.js';
+import { formatToolResultForModel } from '../tools/toolResult.js';
 
 const MAX_TOOL_ROUNDS = 40;
 
@@ -154,6 +155,8 @@ export class ChatSession {
     this._onProjectActivity = null;
     // 项目活动标志：本轮调用过任一项目读写/查看工具即置 true，驱动接管横幅显示
     this._projectActive = false;
+    // M0-05：本轮工具产生的非文本产物（截图等），供下一轮多模态请求使用
+    this._pendingArtifacts = [];
   }
 
   reset() {
@@ -179,6 +182,33 @@ export class ChatSession {
       }
       return m;
     });
+  }
+
+  /**
+   * 构造本次请求的消息数组（M0-06）。
+   * 工具截图以"一条临时 user 多模态消息"附加在末尾：
+   * - 不写入 this.messages，避免 base64 在历史中反复膨胀；
+   * - 仅视觉模型发送图片；非视觉模型消费掉产物，只保留工具结果里的文字说明。
+   */
+  _buildRequestMessages(visionEnabled) {
+    const messages = [...this.messages];
+    const images = (this._pendingArtifacts || []).filter(a => a && a.type === 'image' && a.dataUrl);
+    if (!images.length) return messages;
+    this._pendingArtifacts = [];
+    if (!visionEnabled) return messages;
+    // 单轮最多附带 3 张，避免一次请求体积过大
+    const picked = images.slice(-3);
+    messages.push({
+      role: 'user',
+      content: [
+        {
+          type: 'text',
+          text: '[工具截图：舞台当前画面，供你观察。若画面与用户描述或预期不符，先说明差异再修改。]'
+        },
+        ...picked.map(img => ({ type: 'image_url', image_url: { url: img.dataUrl } }))
+      ]
+    });
+    return messages;
   }
 
   /**
@@ -395,6 +425,8 @@ export class ChatSession {
     const smartSearchEnabled = !!flags.smartSearchEnabled;
     const activeTools = buildToolSchemas({ searchEnabled: smartSearchEnabled });
     this.tools = activeTools;
+    // M0-05：每轮开始清空上一轮遗留的图片产物，避免跨轮累积
+    this._pendingArtifacts = [];
     // 本轮请求参数留档（供 UI / 控制台核对开关是否真实进入请求）
     this.lastRequestFlags = {
       deepThinkEnabled,
@@ -403,7 +435,7 @@ export class ChatSession {
       toolCount: activeTools.length,
       tools: activeTools.map(t => (t.function && t.function.name) || '')
     };
-    const { onDelta, onReasoning, onToolStart, onToolResult, signal, deepThinkSupported = false } = callbacks;
+    const { onDelta, onReasoning, onToolStart, onToolResult, signal, deepThinkSupported = false, visionEnabled = false } = callbacks;
     try {
       this.messages.push({ role: 'user', content: userText });
       const mergedSignal = this._makeSignal(signal);
@@ -438,7 +470,7 @@ export class ChatSession {
         this._compressHistoryIfNeeded();
         const resp = await sendChatCompletion({
           agent: this.agent,
-          messages: this.messages,
+          messages: this._buildRequestMessages(visionEnabled),
           tools: activeTools,
           signal: mergedSignal,
           onText: onDelta,
@@ -530,11 +562,27 @@ export class ChatSession {
           try {
             if (onToolStart) onToolStart(tc);
             const raw = await executeTool(this.bridge, toolName, args, { searchEnabled: smartSearchEnabled });
-            result = JSON.stringify(raw);
-            toolLedger.push({ name: toolName, args: argsSummary, ok: true, preview: String(result).slice(0, 160) });
-            // 将结构化工具结果回传 UI（积木卡片展示 / 错误标记）
-            if (onToolResult && raw !== null && typeof raw === 'object') {
-              onToolResult(tc, raw);
+            // M0-05：按体积分级，不再无差别 slice(0, 20000)；图片转 artifact 不进正文。
+            const formatted = formatToolResultForModel(raw);
+            result = formatted.content;
+            if (formatted.artifacts.length) {
+              this._pendingArtifacts.push(...formatted.artifacts);
+            }
+            toolLedger.push({
+              name: toolName,
+              args: argsSummary,
+              ok: true,
+              preview: String(result).slice(0, 160),
+              resultBytes: formatted.bytes,
+              resultLevel: formatted.level
+            });
+            // 将结构化工具结果回传 UI（积木卡片展示 / 错误标记 / 截图预览）
+            if (onToolResult) {
+              if (raw !== null && typeof raw === 'object') {
+                onToolResult(tc, raw);
+              } else if (formatted.artifacts.length) {
+                onToolResult(tc, { ok: true, artifacts: formatted.artifacts });
+              }
             }
           } catch (e) {
             if (e instanceof AskUserError) {
@@ -561,7 +609,7 @@ export class ChatSession {
             tool_call_id: tc.id,
             content: (parsedFailed
               ? '[参数解析警告] 模型返回的 tool_calls.arguments 不是合法 JSON，本端已按空参数执行并可能失败。下次调用请确保 arguments 是完整合法的 JSON 字符串（勿截断、勿用单引号、勿留尾逗号）。\n'
-              : '') + String(result).slice(0, 20000)
+              : '') + String(result)
           });
         }
 
