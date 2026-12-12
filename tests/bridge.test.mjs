@@ -345,3 +345,78 @@ test('EditorBridge：getWorkspaceLayout 与 scrollToBlock', () => {
   assert.equal(centered, 's1');
   assert.throws(() => bridge.scrollToBlock('stage', 'missing'), /找不到积木/);
 });
+
+test('EditorBridge：renameVariable / makeVariableGlobal', () => {
+  const stage = makeTarget('stage', 'Stage', { isStage: true, scripts: 0, blocksPerScript: 0 });
+  const a = makeTarget('a', '角色A', { scripts: 0, blocksPerScript: 0 });
+  a.variables.v1 = { id: 'v1', name: '分数', type: '', value: 0 };
+  stage.variables.g1 = { id: 'g1', name: '得分', type: '', value: 0 };
+  const vm = makeVm([stage, a]);
+  const bridge = new EditorBridge(vm);
+
+  const renamed = bridge.renameVariable('a', '分数', '总分');
+  assert.equal(renamed.id, 'v1');
+  assert.equal(a.variables.v1.name, '总分');
+  assert.throws(() => bridge.renameVariable('a', '总分', ''), /不能为空/);
+
+  const global = bridge.makeVariableGlobal('a', '总分');
+  assert.equal(global.ok, true);
+  assert.equal(a.variables.v1, undefined);
+  assert.equal(stage.variables.v1.name, '总分');
+  assert.throws(() => bridge.makeVariableGlobal('stage', '得分'), /本来就是全局/);
+
+  stage.variables.dup = { id: 'dup', name: '总分', type: '', value: 0 };
+  const b = makeTarget('b', '角色B', { scripts: 0, blocksPerScript: 0 });
+  b.variables.v2 = { id: 'v2', name: '总分', type: '', value: 0 };
+  const bridge2 = new EditorBridge(makeVm([stage, b]));
+  assert.throws(() => bridge2.makeVariableGlobal('b', '总分'), /已存在同名/);
+});
+
+test('EditorBridge：广播管理与引用清理', () => {
+  const stage = makeTarget('stage', 'Stage', { isStage: true, scripts: 0, blocksPerScript: 0 });
+  stage.lookupOrCreateVariable = (name, type) => {
+    const v = { id: 'b1', name, type: type || '', value: name };
+    stage.variables.b1 = v;
+    return v;
+  };
+  stage.deleteVariable = id => {
+    delete stage.variables[id];
+  };
+  const a = makeTarget('a', '角色A', { scripts: 0, blocksPerScript: 0 });
+  a.blocks._blocks.say = {
+    id: 'say', opcode: 'event_whenbroadcastreceived', topLevel: true, next: null, parent: null,
+    inputs: {}, fields: { BROADCAST_OPTION: { name: 'BROADCAST_OPTION', value: '开始', id: 'b1' } }
+  };
+  const bridge = new EditorBridge(makeVm([stage, a]));
+
+  assert.equal(bridge.listBroadcasts().count, 0);
+  const created = bridge.createBroadcast('开始');
+  assert.equal(created.id, 'b1');
+  assert.equal(bridge.listBroadcasts().count, 1);
+  assert.throws(() => bridge.createBroadcast('开始'), /已存在/);
+
+  const renamed = bridge.renameBroadcast('开始', '游戏开始');
+  assert.equal(renamed.id, 'b1');
+  assert.equal(a.blocks._blocks.say.fields.BROADCAST_OPTION.value, '开始');
+
+  const del = bridge.deleteBroadcast('游戏开始');
+  assert.equal(del.ok, true);
+  assert.equal(del.clearedRefs, 1);
+  assert.equal(a.blocks._blocks.say.fields.BROADCAST_OPTION.id, null);
+  assert.equal(bridge.listBroadcasts().count, 0);
+});
+
+test('EditorBridge：列表项增删改清', () => {
+  const stage = makeTarget('stage', 'Stage', { isStage: true, scripts: 0, blocksPerScript: 0 });
+  stage.variables.items = { id: 'items', name: '背包', type: 'list', value: ['剑'] };
+  const bridge = new EditorBridge(makeVm([stage]));
+
+  assert.deepEqual(bridge.listAddItem('stage', '背包', '盾').value, ['剑', '盾']);
+  assert.deepEqual(bridge.listAddItem('stage', '背包', '药', 1).value, ['药', '剑', '盾']);
+  assert.equal(bridge.listDeleteItem('stage', '背包', 2).removed, '剑');
+  assert.equal(bridge.listReplaceItem('stage', '背包', 1, '大药').value[0], '大药');
+  assert.equal(bridge.listClear('stage', '背包').cleared, 2);
+  assert.deepEqual(stage.variables.items.value, []);
+  assert.throws(() => bridge.listDeleteItem('stage', '背包', 1), /越界/);
+  assert.throws(() => bridge.listAddItem('stage', '不存在', 'x'), /找不到列表/);
+});

@@ -748,6 +748,202 @@ const TOOLS = {
     run: (bridge, args) => bridge.createVariable(args.targetId, args.listName, true)
   },
 
+  renameVariable: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'renameVariable',
+        description: '重命名变量/列表。变量 id 不变，所有引用积木自动跟随新名称，无需逐块改字段。',
+        parameters: {
+          type: 'object',
+          properties: {
+            targetId: { type: 'string', description: '变量所属角色 id（舞台变量用舞台 id）' },
+            variableName: { type: 'string', description: '当前变量/列表名' },
+            newName: { type: 'string', description: '新名称' }
+          },
+          required: ['targetId', 'variableName', 'newName'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.renameVariable(args.targetId, args.variableName, args.newName)
+  },
+
+  makeVariableGlobal: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'makeVariableGlobal',
+        description: '把角色的局部变量/列表转为全局（移到舞台）。引用积木按 id 继续有效；舞台已有同名变量时拒绝。',
+        parameters: {
+          type: 'object',
+          properties: {
+            targetId: { type: 'string', description: '变量当前所属角色 id' },
+            variableName: { type: 'string', description: '变量/列表名' }
+          },
+          required: ['targetId', 'variableName'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.makeVariableGlobal(args.targetId, args.variableName)
+  },
+
+  listBroadcasts: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'listBroadcasts',
+        description: '列出项目中全部广播（id/名称）。发消息/当接收到消息类积木的广播字段必须引用这里返回的真实广播。',
+        parameters: { type: 'object', properties: {}, additionalProperties: false }
+      }
+    },
+    run: (bridge) => bridge.listBroadcasts()
+  },
+
+  createBroadcast: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'createBroadcast',
+        description: '新建广播消息。创建后可在广播积木字段中按名称/id 引用。',
+        parameters: {
+          type: 'object',
+          properties: {
+            name: { type: 'string', description: '广播名称' }
+          },
+          required: ['name'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.createBroadcast(args.name)
+  },
+
+  renameBroadcast: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'renameBroadcast',
+        description: '重命名广播。广播 id 不变，所有“发消息/当接收到消息”积木自动跟随。',
+        parameters: {
+          type: 'object',
+          properties: {
+            oldName: { type: 'string', description: '当前广播名' },
+            newName: { type: 'string', description: '新广播名' }
+          },
+          required: ['oldName', 'newName'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.renameBroadcast(args.oldName, args.newName)
+  },
+
+  deleteBroadcast: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'deleteBroadcast',
+        description: '删除广播，并清空所有积木里对该广播的引用，避免悬空 id。返回清空的引用数量。',
+        parameters: {
+          type: 'object',
+          properties: {
+            name: { type: 'string', description: '要删除的广播名' }
+          },
+          required: ['name'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.deleteBroadcast(args.name)
+  },
+
+  listAddItem: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'listAddItem',
+        description: '向列表插入一项（字符串）。index 为 1 起插入位置，省略则追加到末尾。返回插入后的完整列表。',
+        parameters: {
+          type: 'object',
+          properties: {
+            targetId: { type: 'string', description: '列表所属角色 id' },
+            listName: { type: 'string', description: '列表名' },
+            item: { description: '要插入的值（会转成字符串）' },
+            index: { type: 'number', description: '可选，1 起插入位置' }
+          },
+          required: ['targetId', 'listName', 'item'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.listAddItem(args.targetId, args.listName, args.item, args.index)
+  },
+
+  listDeleteItem: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'listDeleteItem',
+        description: '删除列表第 index 项（1 起）。返回被删除的值与剩余长度。',
+        parameters: {
+          type: 'object',
+          properties: {
+            targetId: { type: 'string', description: '列表所属角色 id' },
+            listName: { type: 'string', description: '列表名' },
+            index: { type: 'number', description: '要删除的位置（1 起）' }
+          },
+          required: ['targetId', 'listName', 'index'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.listDeleteItem(args.targetId, args.listName, args.index)
+  },
+
+  listReplaceItem: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'listReplaceItem',
+        description: '替换列表第 index 项（1 起）。返回替换前后的值。',
+        parameters: {
+          type: 'object',
+          properties: {
+            targetId: { type: 'string', description: '列表所属角色 id' },
+            listName: { type: 'string', description: '列表名' },
+            index: { type: 'number', description: '要替换的位置（1 起）' },
+            item: { description: '新值（会转成字符串）' }
+          },
+          required: ['targetId', 'listName', 'index', 'item'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.listReplaceItem(args.targetId, args.listName, args.index, args.item)
+  },
+
+  listClear: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'listClear',
+        description: '清空列表全部内容，返回清空的项数。',
+        parameters: {
+          type: 'object',
+          properties: {
+            targetId: { type: 'string', description: '列表所属角色 id' },
+            listName: { type: 'string', description: '列表名' }
+          },
+          required: ['targetId', 'listName'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.listClear(args.targetId, args.listName)
+  },
+
   deleteVariable: {
     schema: {
       type: 'function',
@@ -927,6 +1123,7 @@ export const SEARCH_TOOL_NAMES = new Set([
   'captureStage',
   'getStageState',
   'getWorkspaceLayout',
+  'listBroadcasts',
   'getCustomBlocks',
   'listExtensions'
 ]);
@@ -1008,6 +1205,16 @@ export const PROJECT_TOOL_NAMES = new Set([
   'deleteSprite',
   'createVariable',
   'createList',
+  'renameVariable',
+  'makeVariableGlobal',
+  'listBroadcasts',
+  'createBroadcast',
+  'renameBroadcast',
+  'deleteBroadcast',
+  'listAddItem',
+  'listDeleteItem',
+  'listReplaceItem',
+  'listClear',
   'deleteVariable',
   'deleteList',
   'deleteCostume',

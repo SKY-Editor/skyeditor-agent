@@ -2612,6 +2612,203 @@ export default class EditorBridge {
     return { ok: true, name: v.name, type: isList ? 'list' : 'variable' };
   }
 
+  /** 重命名变量/列表（M1-19）：id 不变，所有引用块按 id 自动跟随；工作区刷新显示新名。 */
+  renameVariable(targetId, variableName, newName) {
+    const resolved = this.resolveTargetId(targetId);
+    const target = this.getTargetById(resolved);
+    if (!target) throw new Error(`找不到角色: ${resolved}`);
+    const all = Object.values(target.variables || {});
+    const v = all.find(x => x.name === String(variableName));
+    if (!v) throw new Error(`找不到变量/列表: ${variableName}`);
+    const name = String(newName == null ? '' : newName).trim();
+    if (!name) throw new Error('新名称不能为空');
+    if (name === v.name) {
+      return { ok: true, unchanged: true, id: v.id, name: v.name };
+    }
+    if (all.some(x => x !== v && x.name === name)) {
+      throw new Error(`同角色内已存在同名变量/列表: ${name}`);
+    }
+    const oldName = v.name;
+    v.name = name;
+    this.vm.emitTargetsUpdate();
+    this.vm.emitWorkspaceUpdate();
+    this.invalidateProjectCache();
+    return { ok: true, id: v.id, oldName, name, type: v.type === 'list' ? 'list' : 'variable' };
+  }
+
+  /** 局部变量转全局（M1-20）：变量对象移到舞台，引用积木按 id 继续有效。 */
+  makeVariableGlobal(targetId, variableName) {
+    const resolved = this.resolveTargetId(targetId);
+    const target = this.getTargetById(resolved);
+    if (!target) throw new Error(`找不到角色: ${resolved}`);
+    if (target.isStage) throw new Error('舞台上的变量本来就是全局变量');
+    const v = Object.values(target.variables || {}).find(x => x.name === String(variableName));
+    if (!v) throw new Error(`角色「${target.getName()}」上找不到变量/列表: ${variableName}`);
+    const stage = (this.getRuntime().targets || []).find(t => t.isStage);
+    if (!stage) throw new Error('当前项目没有舞台，无法转为全局变量');
+    if (Object.values(stage.variables || {}).some(x => x.name === v.name)) {
+      throw new Error(`舞台上已存在同名变量/列表: ${v.name}`);
+    }
+    delete target.variables[v.id];
+    stage.variables[v.id] = v;
+    this.vm.emitTargetsUpdate();
+    this.vm.emitWorkspaceUpdate();
+    this.invalidateProjectCache();
+    return {
+      ok: true,
+      id: v.id,
+      name: v.name,
+      type: v.type === 'list' ? 'list' : 'variable',
+      from: target.id,
+      to: stage.id
+    };
+  }
+
+  /** 列出全部广播（M1-21）。广播保存在舞台 variables 中（type=broadcast_msg）。 */
+  listBroadcasts() {
+    const stage = (this.getRuntime().targets || []).find(t => t.isStage);
+    const list = Object.values((stage && stage.variables) || {})
+      .filter(v => v.type === 'broadcast_msg')
+      .map(v => ({ id: v.id, name: v.name }));
+    return { ok: true, count: list.length, broadcasts: list };
+  }
+
+  /** 新建广播（M1-21）。 */
+  createBroadcast(name) {
+    const stage = (this.getRuntime().targets || []).find(t => t.isStage);
+    if (!stage) throw new Error('当前项目没有舞台，无法创建广播');
+    const n = String(name == null ? '' : name).trim();
+    if (!n) throw new Error('广播名不能为空');
+    if (Object.values(stage.variables || {}).some(v => v.type === 'broadcast_msg' && v.name === n)) {
+      throw new Error(`广播已存在: ${n}`);
+    }
+    if (typeof stage.lookupOrCreateVariable !== 'function') {
+      throw new Error('stage.lookupOrCreateVariable 不可用');
+    }
+    const v = stage.lookupOrCreateVariable(n, 'broadcast_msg');
+    this.vm.emitTargetsUpdate();
+    this.refreshToolbox();
+    this.invalidateProjectCache();
+    return { ok: true, id: v.id, name: v.name };
+  }
+
+  /** 重命名广播（M1-21）：id 不变，引用块自动跟随。 */
+  renameBroadcast(oldName, newName) {
+    const stage = (this.getRuntime().targets || []).find(t => t.isStage);
+    if (!stage) throw new Error('当前项目没有舞台');
+    const v = Object.values(stage.variables || {}).find(
+      x => x.type === 'broadcast_msg' && x.name === String(oldName)
+    );
+    if (!v) throw new Error(`找不到广播: ${oldName}`);
+    const n = String(newName == null ? '' : newName).trim();
+    if (!n) throw new Error('新广播名不能为空');
+    if (Object.values(stage.variables || {}).some(x => x !== v && x.type === 'broadcast_msg' && x.name === n)) {
+      throw new Error(`广播已存在: ${n}`);
+    }
+    const prev = v.name;
+    v.name = n;
+    this.vm.emitTargetsUpdate();
+    this.vm.emitWorkspaceUpdate();
+    this.invalidateProjectCache();
+    return { ok: true, id: v.id, oldName: prev, name: n };
+  }
+
+  /** 删除广播（M1-21）：同时清空所有积木里对该广播的引用，避免悬空 id。 */
+  deleteBroadcast(name) {
+    const stage = (this.getRuntime().targets || []).find(t => t.isStage);
+    if (!stage) throw new Error('当前项目没有舞台');
+    const v = Object.values(stage.variables || {}).find(
+      x => x.type === 'broadcast_msg' && x.name === String(name)
+    );
+    if (!v) throw new Error(`找不到广播: ${name}`);
+    if (typeof stage.deleteVariable !== 'function') throw new Error('stage.deleteVariable 不可用');
+    let cleared = 0;
+    for (const t of this.getRuntime().targets || []) {
+      for (const b of Object.values((t.blocks && t.blocks._blocks) || {})) {
+        for (const [fname, fv] of Object.entries(b.fields || {})) {
+          const refId = fv && (fv.id || (fv.value && fv.value.id));
+          if (refId === v.id) {
+            b.fields[fname] = { name: fname, value: '', id: null };
+            cleared += 1;
+          }
+        }
+      }
+    }
+    stage.deleteVariable(v.id);
+    this.vm.emitTargetsUpdate();
+    this.vm.emitWorkspaceUpdate();
+    this.refreshToolbox();
+    this.invalidateProjectCache();
+    return { ok: true, name: v.name, clearedRefs: cleared };
+  }
+
+  /** 取列表对象，校验存在且为列表。 */
+  _getList(targetId, listName) {
+    const target = this.getTargetById(this.resolveTargetId(targetId));
+    if (!target) throw new Error(`找不到角色: ${targetId}`);
+    const v = Object.values(target.variables || {}).find(
+      x => x.type === 'list' && x.name === String(listName)
+    );
+    if (!v) throw new Error(`找不到列表: ${listName}`);
+    if (!Array.isArray(v.value)) v.value = [];
+    return { target, list: v };
+  }
+
+  /** 列表追加项（M1-22）；index 为 1 起插入位置，省略则追加到末尾。 */
+  listAddItem(targetId, listName, item, index) {
+    const { list } = this._getList(targetId, listName);
+    const value = String(item);
+    if (index === undefined || index === null) {
+      list.value.push(value);
+    } else {
+      const i = Number(index);
+      if (!Number.isInteger(i) || i < 1 || i > list.value.length + 1) {
+        throw new Error(`插入位置越界: ${index}（可用 1–${list.value.length + 1}）`);
+      }
+      list.value.splice(i - 1, 0, value);
+    }
+    this.vm.emitTargetsUpdate();
+    this.invalidateProjectCache();
+    return { ok: true, name: list.name, length: list.value.length, value: list.value.slice() };
+  }
+
+  /** 删除列表第 index 项（M1-22，1 起）。 */
+  listDeleteItem(targetId, listName, index) {
+    const { list } = this._getList(targetId, listName);
+    const i = Number(index);
+    if (!Number.isInteger(i) || i < 1 || i > list.value.length) {
+      throw new Error(`删除位置越界: ${index}（当前共 ${list.value.length} 项）`);
+    }
+    const [removed] = list.value.splice(i - 1, 1);
+    this.vm.emitTargetsUpdate();
+    this.invalidateProjectCache();
+    return { ok: true, name: list.name, removed, length: list.value.length };
+  }
+
+  /** 替换列表第 index 项（M1-22，1 起）。 */
+  listReplaceItem(targetId, listName, index, item) {
+    const { list } = this._getList(targetId, listName);
+    const i = Number(index);
+    if (!Number.isInteger(i) || i < 1 || i > list.value.length) {
+      throw new Error(`替换位置越界: ${index}（当前共 ${list.value.length} 项）`);
+    }
+    const prev = list.value[i - 1];
+    list.value[i - 1] = String(item);
+    this.vm.emitTargetsUpdate();
+    this.invalidateProjectCache();
+    return { ok: true, name: list.name, index: i, previous: prev, value: list.value.slice() };
+  }
+
+  /** 清空列表（M1-22）。 */
+  listClear(targetId, listName) {
+    const { list } = this._getList(targetId, listName);
+    const count = list.value.length;
+    list.value.length = 0;
+    this.vm.emitTargetsUpdate();
+    this.invalidateProjectCache();
+    return { ok: true, name: list.name, cleared: count, length: 0 };
+  }
+
   /** 删除指定角色的第 costumeIndex 个造型（0 起）；未传索引时删除当前造型。 */
   deleteCostume(targetId, costumeIndex) {
     const resolvedTargetId = this.resolveTargetId(targetId);
