@@ -1,0 +1,734 @@
+/**
+ * 工具注册表：每个工具 = OpenAI function-calling schema + 执行函数(bridge, args)。
+ * 全部为真实实现，直接调用 EditorBridge。
+ */
+
+/**
+ * askUser 专用异常：executeTool 遇到 askUser 工具时抛出，
+ * ChatSession 捕获后经 onAskUser 回调渲染对话内选择框，用户提交后结果交还 LLM。
+ */
+export class AskUserError extends Error {
+  constructor(question, options = []) {
+    super(`需要用户输入: ${question}`);
+    this.name = 'AskUserError';
+    this.question = question;
+    this.options = Array.isArray(options) ? options : [];
+  }
+}
+
+const TOOLS = {
+  captureProjectContent: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'captureProjectContent',
+        description: '【工作流第一步·必须最先调用】完整获取当前正在编辑的 Scratch 项目内容（所有角色的积木脚本字典、变量、列表、广播、造型、声音与扩展加载状态），真实序列化 vm 数据并存入项目缓存。调用后应立即向用户展示进度，后续读取类工具（getProjectOverview/getTargetScripts/getVariables/getCostumes）将直接读取该缓存，避免重复解析。',
+        parameters: { type: 'object', properties: {}, additionalProperties: false }
+      }
+    },
+    run: (bridge) => bridge.captureProjectContent()
+  },
+
+  getProjectOverview: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'getProjectOverview',
+        description: '获取当前 Scratch 项目的完整概览：舞台与全部角色、每个角色的脚本数、变量、列表、造型、声音资源清单。用于了解项目全局结构。项目内容已捕获时直接读取缓存。',
+        parameters: { type: 'object', properties: {}, additionalProperties: false }
+      }
+    },
+    run: (bridge) => bridge.getProjectOverview()
+  },
+
+  getTargetScripts: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'getTargetScripts',
+        description: '读取指定角色(id)的积木脚本。mode=overview 只返回每个脚本的根积木与积木数量（节省token）；mode=full 返回完整积木树（含 opcode/fields/inputs/嵌套结构）。',
+        parameters: {
+          type: 'object',
+          properties: {
+            targetId: { type: 'string', description: '角色 id（来自 getProjectOverview 的 id 字段）' },
+            mode: { type: 'string', enum: ['overview', 'full'], description: 'overview=概要, full=完整' }
+          },
+          required: ['targetId'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.getTargetScripts(args.targetId, args.mode || 'overview')
+  },
+
+  getVariables: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'getVariables',
+        description: '读取指定角色(id)的所有变量与列表及其当前值。',
+        parameters: {
+          type: 'object',
+          properties: {
+            targetId: { type: 'string', description: '角色 id（必须来自 getProjectOverview 返回的 id 字段，禁止臆造/沿用旧 id）' }
+          },
+          required: ['targetId'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.getVariables(args.targetId)
+  },
+
+  getCostumes: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'getCostumes',
+        description: '读取指定角色(id)的造型清单（名称/格式/中心点等）。',
+        parameters: {
+          type: 'object',
+          properties: {
+            targetId: { type: 'string', description: '角色 id（必须来自 getProjectOverview 返回的 id 字段，禁止臆造/沿用旧 id）' }
+          },
+          required: ['targetId'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.getCostumes(args.targetId)
+  },
+
+  getSounds: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'getSounds',
+        description: '读取指定角色(id)的声音资源清单（名称/格式/采样率等）。配合 getProjectOverview 的声音清单使用，可完整查看项目内所有音频资源。',
+        parameters: {
+          type: 'object',
+          properties: {
+            targetId: { type: 'string', description: '角色 id（必须来自 getProjectOverview 返回的 id 字段，禁止臆造/沿用旧 id）' }
+          },
+          required: ['targetId'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.getSounds(args.targetId)
+  },
+
+  captureStage: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'captureStage',
+        description: '截取舞台当前画面，返回 PNG dataURL。用于观察运行效果。',
+        parameters: { type: 'object', properties: {}, additionalProperties: false }
+      }
+    },
+    run: (bridge) => bridge.captureStage()
+  },
+
+  createSnapshot: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'createSnapshot',
+        description: '创建当前项目的完整快照（可回滚）。在修改前调用以保证可恢复。返回快照对象。',
+        parameters: { type: 'object', properties: {}, additionalProperties: false }
+      }
+    },
+    run: (bridge) => bridge.createSnapshot()
+  },
+
+  restoreSnapshot: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'restoreSnapshot',
+        description: '将项目回滚到指定快照。失败时自动恢复当前状态。',
+        parameters: {
+          type: 'object',
+          properties: {
+            snapshot: { description: '来自 createSnapshot 返回的快照对象' }
+          },
+          required: ['snapshot'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.restoreSnapshot(args.snapshot)
+  },
+
+  // ============ M2：完整底层能力（写积木 / 自定义积木 / 造型 / 变量 / 舞台 / 扩展） ============
+
+  getStageState: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'getStageState',
+        description: '获取舞台与全部角色的实时状态：变量与列表的当前值、角色坐标/方向/大小/可见性、当前造型、tickCount 等。用于真正"识别舞台"。舞台画面截图请另调 captureStage。',
+        parameters: { type: 'object', properties: {}, additionalProperties: false }
+      }
+    },
+    run: (bridge) => bridge.getStageState()
+  },
+
+  setBlockField: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'setBlockField',
+        description: '修改指定积木的字段值（如"说 Hello"的 TEXT、"将 x 设为 10"的 VALUE、下拉菜单选项等）。fieldId 可选，修改变量/列表/广播类字段时建议同时传对应 id（可用 getStageState 查到）。修改后工作区自动刷新。',
+        parameters: {
+          type: 'object',
+          properties: {
+            targetId: { type: 'string', description: '角色 id（必须来自 getProjectOverview 返回的 id 字段，禁止臆造/沿用旧 id）' },
+            blockId: { type: 'string', description: '积木 id（来自 getTargetScripts mode=full）' },
+            fieldName: { type: 'string', description: '字段名，如 TEXT / VALUE / COSTUME / VARIABLE' },
+            value: { description: '新值（字符串或数字）' },
+            fieldId: { type: 'string', description: '可选：变量/列表/广播的引用 id' }
+          },
+          required: ['targetId', 'blockId', 'fieldName', 'value'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.setBlockField(args.targetId, args.blockId, args.fieldName, args.value, args.fieldId)
+  },
+
+  setBlockMutation: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'setBlockMutation',
+        description: '修改积木的 mutation（自定义积木定义/调用块的 proccode、argumentids、argumentnames、argumentdefaults、warp、returnType 等）。patch 为要合并的键值对象。',
+        parameters: {
+          type: 'object',
+          properties: {
+            targetId: { type: 'string', description: '角色 id（必须来自 getProjectOverview 返回的 id 字段，禁止臆造/沿用旧 id）' },
+            blockId: { type: 'string', description: '积木 id' },
+            patch: { type: 'object', description: '要合并进 mutation 的键值，如 {"warp":"true"} 或 {"proccode":"新名称 %s"}' }
+          },
+          required: ['targetId', 'blockId', 'patch'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.setBlockMutation(args.targetId, args.blockId, args.patch)
+  },
+
+  addBlocks: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'addBlocks',
+        description: '添加普通积木/脚本时使用本工具（默认积木写入入口：用户说「添加/创建/加一个积木」「给角色加脚本」「加当绿旗被点击」等普通积木请求一律优先用本工具，只有用户明确要求创建自定义积木时才改用 addCustomBlock）。【参数铁律】targetId 应使用 getProjectOverview 返回的角色 id 字段，调用前先 getProjectOverview 确认真实 id，禁止臆造、猜测或沿用旧会话 id；targetId 可省略，省略时作用于当前选中角色（含舞台）。【位置控制】position 控制新脚本生成位置：new=生成单独脚本（默认）；after=生成在 anchor 指定积木之后（锚定 anchor 块的 next）；before=生成在 anchor 指定积木之前（锚定 anchor 块的 parent 前插入，anchor 必须是某脚本的根积木）。anchor 为角色内已有积木 id（来自 getTargetScripts）。blocks 中 parent/next/inputs.block/inputs.shadow 只能是积木 id 字符串（本批自定义 id 或角色已有积木 id），禁止传对象/数组/引用值，无需串联时省略该字段（即使误传数组也会自动提取数组第一个 id，但请务必直接传单个 id 字符串）。支持任意扩展 opcode 即插即用。支持一次传入一整串长脚本（10-50 块积木，用 parent/next/inputs 串联），也支持同时传入多个 topLevel=true 的独立脚本——复杂任务应一次构建完整脚本链，而不是零散地一次加一两块。blocks 数组中每块字段：id(可省略，省略时自动生成唯一 id；提供则必须在本批内唯一，建议用 opcode 加序号如 say1/say2，禁止同批重复), opcode, topLevel?, shadow?, parent?, next?, inputs?{名称:{name,block,shadow}}, fields?{字段名:{name,value}}, mutation?。topLevel 为 true 时自动成为独立脚本；父块与子块用 id 互相引用即可。文本/数值内容槽写法：优先用 inputs 挂 shadow 引用块，也可直接写进 fields（如 looks_say 说"你好"可写 fields:{"MESSAGE":"你好"}，looks_movesteps 可写 fields:{"STEPS":10}，写入时自动提升为 shadow 输入）；若误用通用名 TEXT（如 fields:{"TEXT":"你好"}），单输入槽积木会自动识别并挂入对应输入槽。写入前会做真实校验：opcode 必须存在于当前 VM 已加载的积木定义，inputs/fields 名称必须与块定义匹配，变量/列表/广播/造型/角色/按键等引用必须真实存在，mutation 结构必须完整；任一校验失败会抛出中文错误说明具体积木与字段，不会静默写入。【失败转述】本工具返回错误即代表写入未生效，必须在最终回答中如实转述错误原因，严禁声称成功。修改后工作区自动刷新。',
+        parameters: {
+          type: 'object',
+          properties: {
+            targetId: { type: 'string', description: '可选，角色 id（来自 getProjectOverview）；省略时作用于当前选中角色（含舞台）' },
+            blocks: { type: 'array', description: '要创建的积木数组（可一次传入一整串 10-50 块长脚本，或多个 topLevel=true 独立脚本）' },
+            position: { type: 'string', enum: ['new', 'after', 'before'], description: '可选，生成位置：new=单独脚本（默认）/ after=生成在 anchor 积木之后 / before=生成在 anchor 积木之前' },
+            anchor: { type: 'string', description: '可选，锚点积木 id（position=after/before 时必填；必须是角色内已有积木的 id）' }
+          },
+          required: ['blocks'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.addBlocks(args.targetId, args.blocks, args.position || 'new', args.anchor)
+  },
+
+  addCustomBlock: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'addCustomBlock',
+        description: '仅当用户明确要求「创建/新建/定义自定义积木（自制积木/procedures/带参数的积木）」时才使用本工具；其他所有「添加/创建/搭建积木」请求一律改用 addBlocks，切勿把普通添加积木误判为创建自定义积木。spec: {proccode(含 %s 占位), args?[{name,defaultValue?}], warp?(true=运行时无刷新), returnType?(void|BOOLEAN|NUMBER|TEXT), body?(定义体内积木数组, 同 addBlocks 格式)}。自动构造 definition/call/prototype/参数 reporter 全套结构。',
+        parameters: {
+          type: 'object',
+          properties: {
+            targetId: { type: 'string', description: '角色 id（必须来自 getProjectOverview 返回的 id 字段，禁止臆造/沿用旧 id）' },
+            spec: { type: 'object', description: '自定义积木规格' }
+          },
+          required: ['targetId', 'spec'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.addCustomBlock(args.targetId, args.spec)
+  },
+
+  deleteBlocks: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'deleteBlocks',
+        description: '删除积木（递归删除子树；非顶层块自动清理父块引用）。传脚本根积木 id 即可连带删除整串积木。修改后工作区自动刷新。',
+        parameters: {
+          type: 'object',
+          properties: {
+            targetId: { type: 'string', description: '角色 id（必须来自 getProjectOverview 返回的 id 字段，禁止臆造/沿用旧 id）' },
+            blockIds: { type: 'array', description: '要删除的积木 id 列表', items: { type: 'string' } }
+          },
+          required: ['targetId', 'blockIds'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.deleteBlocks(args.targetId, args.blockIds)
+  },
+
+  getCustomBlocks: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'getCustomBlocks',
+        description: '列出角色内已定义的自定义积木。mode=overview 返回名称/参数/warp/返回类型摘要；mode=full 额外返回 definition/prototype 完整 block JSON 供参考复制。',
+        parameters: {
+          type: 'object',
+          properties: {
+            targetId: { type: 'string', description: '角色 id（必须来自 getProjectOverview 返回的 id 字段，禁止臆造/沿用旧 id）' },
+            mode: { type: 'string', enum: ['overview', 'full'], description: 'overview=概要, full=完整' }
+          },
+          required: ['targetId'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.getCustomBlocks(args.targetId, args.mode || 'overview')
+  },
+
+  setVariableValue: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'setVariableValue',
+        description: '修改指定角色的变量或列表值。variableName 按名称匹配；变量传标量值，列表传数组值。修改后监视器与变量区自动刷新。',
+        parameters: {
+          type: 'object',
+          properties: {
+            targetId: { type: 'string', description: '角色 id（必须来自 getProjectOverview 返回的 id 字段，禁止臆造/沿用旧 id）' },
+            variableName: { type: 'string', description: '变量/列表名称' },
+            value: { description: '新值：变量为数字或字符串，列表为字符串数组' }
+          },
+          required: ['targetId', 'variableName', 'value'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.setVariableValue(args.targetId, args.variableName, args.value)
+  },
+
+  addCostumeFromSvg: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'addCostumeFromSvg',
+        description: '新增一个 SVG 造型到指定角色。svg 为完整 SVG 字符串，name 为造型名，rotationCenterX/Y 可选（默认 0,0）。用于 AI 自主设计/生成造型。',
+        parameters: {
+          type: 'object',
+          properties: {
+            targetId: { type: 'string', description: '角色 id（必须来自 getProjectOverview 返回的 id 字段，禁止臆造/沿用旧 id）' },
+            svg: { type: 'string', description: '完整 SVG 字符串' },
+            name: { type: 'string', description: '造型名称' },
+            rotationCenterX: { type: 'number', description: '可选，旋转中心 X' },
+            rotationCenterY: { type: 'number', description: '可选，旋转中心 Y' }
+          },
+          required: ['targetId', 'svg', 'name'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.addCostumeFromSvg(args.targetId, args.svg, args.name, args.rotationCenterX, args.rotationCenterY)
+  },
+
+  updateCostumeSvg: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'updateCostumeSvg',
+        description: '更新指定角色第 costumeIndex 个造型的 SVG 内容（从 0 开始，顺序同 getCostumes）。用于 AI 修改已有造型。',
+        parameters: {
+          type: 'object',
+          properties: {
+            targetId: { type: 'string', description: '角色 id（必须来自 getProjectOverview 返回的 id 字段，禁止臆造/沿用旧 id）' },
+            costumeIndex: { type: 'number', description: '造型序号（0 起）' },
+            svg: { type: 'string', description: '新的完整 SVG 字符串' },
+            rotationCenterX: { type: 'number', description: '可选，旋转中心 X' },
+            rotationCenterY: { type: 'number', description: '可选，旋转中心 Y' }
+          },
+          required: ['targetId', 'costumeIndex', 'svg'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.updateCostumeSvg(args.targetId, args.costumeIndex, args.svg, args.rotationCenterX, args.rotationCenterY)
+  },
+
+  listExtensions: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'listExtensions',
+        description: '列出已加载的内置扩展与可加载的内置扩展清单。',
+        parameters: { type: 'object', properties: {}, additionalProperties: false }
+      }
+    },
+    run: (bridge) => bridge.listExtensions()
+  },
+
+  loadExtension: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'loadExtension',
+        description: '加载指定内置扩展（真实调用 extensionManager.loadExtensionIdSync）。扩展 id 见 listExtensions 的 builtin 列表，如 music、pen、videoSensing、text2speech 等。',
+        parameters: {
+          type: 'object',
+          properties: {
+            extensionId: { type: 'string', description: '扩展 id' }
+          },
+          required: ['extensionId'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.loadExtension(args.extensionId)
+  },
+
+  createSprite: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'createSprite',
+        description: '创建新角色（sprite）。name 为角色名；x/y 可选初始坐标（默认 0,0）；costumes 可选初始造型 SVG 数组。创建后可从 getProjectOverview 拿到新角色 id。',
+        parameters: {
+          type: 'object',
+          properties: {
+            name: { type: 'string', description: '角色名称（建议用中文或角色用途描述）' },
+            x: { type: 'number', description: '可选，初始 X 坐标，默认 0' },
+            y: { type: 'number', description: '可选，初始 Y 坐标，默认 0' },
+            costumes: { type: 'array', items: { type: 'object', properties: { svg: { type: 'string' }, name: { type: 'string' } } }, description: '可选，初始造型列表（每项含完整 SVG 字符串与名称）' }
+          },
+          required: ['name'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.createSprite(args.name, args.x, args.y, args.costumes)
+  },
+
+  deleteSprite: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'deleteSprite',
+        description: '删除指定角色（sprite）及其全部脚本/造型/变量。targetId 必须来自 getProjectOverview 返回的 id 字段，禁止删除舞台（Stage）。',
+        parameters: {
+          type: 'object',
+          properties: {
+            targetId: { type: 'string', description: '角色 id（必须来自 getProjectOverview 返回的 id 字段）' }
+          },
+          required: ['targetId'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.deleteSprite(args.targetId)
+  },
+
+  createVariable: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'createVariable',
+        description: '创建变量（variable）或列表（list，isList=true）到指定角色。变量创建后可在积木字段/输入槽中引用（变量 id 由 VM 分配，后续通过变量名匹配使用）。',
+        parameters: {
+          type: 'object',
+          properties: {
+            targetId: { type: 'string', description: '角色 id（必须来自 getProjectOverview 返回的 id 字段）' },
+            variableName: { type: 'string', description: '变量/列表名称' },
+            isList: { type: 'boolean', description: '可选，true=创建列表，false/缺省=创建变量' }
+          },
+          required: ['targetId', 'variableName'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.createVariable(args.targetId, args.variableName, !!args.isList)
+  },
+
+  createList: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'createList',
+        description: '创建列表到指定角色（createVariable 的 isList=true 便捷入口）。',
+        parameters: {
+          type: 'object',
+          properties: {
+            targetId: { type: 'string', description: '角色 id（必须来自 getProjectOverview 返回的 id 字段）' },
+            listName: { type: 'string', description: '列表名称' }
+          },
+          required: ['targetId', 'listName'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.createVariable(args.targetId, args.listName, true)
+  },
+
+  deleteVariable: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'deleteVariable',
+        description: '删除指定角色的变量。variableName 按名称匹配删除（含其引用积木字段同步清空）。',
+        parameters: {
+          type: 'object',
+          properties: {
+            targetId: { type: 'string', description: '角色 id（必须来自 getProjectOverview 返回的 id 字段）' },
+            variableName: { type: 'string', description: '变量名称' }
+          },
+          required: ['targetId', 'variableName'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.deleteVariable(args.targetId, args.variableName, false)
+  },
+
+  deleteList: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'deleteList',
+        description: '删除指定角色的列表。listName 按名称匹配删除（含其引用积木字段同步清空）。',
+        parameters: {
+          type: 'object',
+          properties: {
+            targetId: { type: 'string', description: '角色 id（必须来自 getProjectOverview 返回的 id 字段）' },
+            listName: { type: 'string', description: '列表名称' }
+          },
+          required: ['targetId', 'listName'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.deleteVariable(args.targetId, args.listName, true)
+  },
+
+  deleteCostume: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'deleteCostume',
+        description: '删除指定角色的第 costumeIndex 个造型（0 起，顺序同 getCostumes）。未传 costumeIndex 时删除当前选中造型。',
+        parameters: {
+          type: 'object',
+          properties: {
+            targetId: { type: 'string', description: '角色 id（必须来自 getProjectOverview 返回的 id 字段）' },
+            costumeIndex: { type: 'number', description: '可选，造型序号（0 起）' }
+          },
+          required: ['targetId'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.deleteCostume(args.targetId, args.costumeIndex)
+  },
+
+  deleteCustomBlock: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'deleteCustomBlock',
+        description: '删除自定义积木（proccode 匹配）。连带删除其 definition 定义块、prototype 原型块、调用块与参数 reporter，并清理相关脚本引用。',
+        parameters: {
+          type: 'object',
+          properties: {
+            targetId: { type: 'string', description: '角色 id（必须来自 getProjectOverview 返回的 id 字段）' },
+            proccode: { type: 'string', description: '要删除的自定义积木的 proccode（如 "跳跃 %s"）' }
+          },
+          required: ['targetId', 'proccode'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.deleteCustomBlock(args.targetId, args.proccode)
+  },
+
+  setBlockInput: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'setBlockInput',
+        description: '修改指定积木的输入槽（input）内部内容，用于"再次编辑带字段/布尔积木的内部内容"。支持：①value 为标量（数字/字符串）时自动创建 math_number/text 的 shadow 子块并挂入输入槽；②value 为对象 {blocks:[...]} 时整体替换输入槽内嵌子块（含 shadow/block 与变量 reporter，如把数值槽换成 operator_gt 布尔积木、把变量槽换成自定义积木胶囊 reporter）。修改后工作区自动刷新。',
+        parameters: {
+          type: 'object',
+          properties: {
+            targetId: { type: 'string', description: '角色 id（必须来自 getProjectOverview 返回的 id 字段）' },
+            blockId: { type: 'string', description: '积木 id（来自 getTargetScripts mode=full）' },
+            inputName: { type: 'string', description: '输入槽名称（如 SUBSTACK / CONDITION / OPERAND1 / ITEM / 数字输入槽名）' },
+            value: { description: '标量值（数字/字符串）或 {blocks:[...]} 内嵌积木数组' }
+          },
+          required: ['targetId', 'blockId', 'inputName', 'value'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.setBlockInput(args.targetId, args.blockId, args.inputName, args.value)
+  },
+
+  cleanUpBlocks: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'cleanUpBlocks',
+        description: '整理（重新排布）指定角色工作区的积木布局，对齐 Scratch 的"整理积木"行为（cleanUpBlocks）。targetId 缺省时整理当前选中角色。新建独立脚本后建议调用一次。',
+        parameters: {
+          type: 'object',
+          properties: {
+            targetId: { type: 'string', description: '可选，角色 id；缺省整理当前选中角色' }
+          },
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.cleanUpBlocks(args.targetId)
+  },
+
+  switchTarget: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'switchTarget',
+        description: '切换当前编辑角色（含舞台）。切换后所有 targetId 可省略的工具自动作用于新选中角色；支持在多个角色之间切换分别读取/修改脚本（多角色编辑）。targetId 必须来自 getProjectOverview 返回的 id 字段。',
+        parameters: {
+          type: 'object',
+          properties: {
+            targetId: { type: 'string', description: '要切换到的角色 id（必须来自 getProjectOverview 返回的 id 字段）' }
+          },
+          required: ['targetId'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.switchTarget(args.targetId)
+  },
+
+  askUser: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'askUser',
+        description: '当对用户需求理解不明确、需要用户选择或补充信息时调用本工具。调用后对话流内会渲染一个选择框（问题文本 + 选项按钮 + 提交 + 自定义输入框），用户完成选择或输入并提交后，结果会作为本工具的返回值继续你的工作。可在对话中多次调用。question 为要向用户提出的问题；options 为可选项列表（可选，用户也可直接自定义输入）。',
+        parameters: {
+          type: 'object',
+          properties: {
+            question: { type: 'string', description: '向用户提出的问题，应具体、明确、一次只问一件事' },
+            options: { type: 'array', items: { type: 'string' }, description: '可选项列表（可选）。提供时用户可一键选择，也可忽略选项自定义输入' }
+          },
+          required: ['question'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => {
+      throw new AskUserError(args.question, args.options || []);
+    }
+  }
+};
+
+/**
+ * 检索类工具集合（只读查询：项目结构 / 脚本 / 变量 / 造型 / 声音 / 舞台 / 扩展清单）。
+ * 用于「智能搜索」开关的真实生效：关闭时这些工具既不进入发给模型的 tools 数组，
+ * 也不会被 executeTool 执行（双重拦截，杜绝模型凭记忆调用）。
+ * 注意：createSnapshot / restoreSnapshot 属于写入侧的备份能力，不计入检索类。
+ */
+export const SEARCH_TOOL_NAMES = new Set([
+  'captureProjectContent',
+  'getProjectOverview',
+  'getTargetScripts',
+  'getVariables',
+  'getCostumes',
+  'getSounds',
+  'captureStage',
+  'getStageState',
+  'getCustomBlocks',
+  'listExtensions'
+]);
+
+/**
+ * 构建工具 schema 列表。
+ * @param {object} [options]
+ *   searchEnabled: 智能搜索开关（默认 true）。为 false 时剔除 SEARCH_TOOL_NAMES 中的检索类工具。
+ */
+export function buildToolSchemas(options = {}) {
+  const searchEnabled = options.searchEnabled !== false;
+  return Object.keys(TOOLS)
+    .filter(name => searchEnabled || !SEARCH_TOOL_NAMES.has(name))
+    .map(name => TOOLS[name].schema);
+}
+
+/**
+ * 执行工具。
+ * @param {object} [options]
+ *   searchEnabled: 智能搜索开关（默认 true）。为 false 时拒绝执行检索类工具，
+ *   返回明确错误交回模型（模型据此改走非检索路径或向用户说明）。
+ */
+export function executeTool(bridge, name, args = {}, options = {}) {
+  if (options.searchEnabled === false && SEARCH_TOOL_NAMES.has(name)) {
+    throw new Error(`智能搜索已关闭：检索类工具 ${name} 本轮不可用，请勿再尝试读取项目内容；如需读取请提示用户开启「智能搜索」`);
+  }
+  const tool = TOOLS[name];
+  if (!tool) throw new Error(`未知工具: ${name}`);
+  return tool.run(bridge, args);
+}
+
+export function getToolNames() {
+  return Object.keys(TOOLS);
+}
+
+/**
+ * 项目活动工具集合：调用其中任一工具即代表 Agent 正在读取/操作项目内容，
+ * 用于驱动 UI 接管横幅显示（ChatSession._projectActive → onProjectActivity → 横条 visible）。
+ * 按本文件实际注册的工具逐一核对：排除纯对话通用工具 askUser，其余 20 个均涉及项目读写/查看。
+ */
+export const PROJECT_TOOL_NAMES = new Set([
+  'captureProjectContent',
+  'getProjectOverview',
+  'getTargetScripts',
+  'getVariables',
+  'getCostumes',
+  'getSounds',
+  'captureStage',
+  'createSnapshot',
+  'restoreSnapshot',
+  'getStageState',
+  'setBlockField',
+  'setBlockMutation',
+  'addBlocks',
+  'addCustomBlock',
+  'deleteBlocks',
+  'getCustomBlocks',
+  'setVariableValue',
+  'addCostumeFromSvg',
+  'updateCostumeSvg',
+  'listExtensions',
+  'loadExtension',
+  'createSprite',
+  'deleteSprite',
+  'createVariable',
+  'createList',
+  'deleteVariable',
+  'deleteList',
+  'deleteCostume',
+  'deleteCustomBlock',
+  'setBlockInput',
+  'cleanUpBlocks',
+  'switchTarget'
+]);
