@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import SnapshotStore from '../src/bridge/SnapshotStore.js';
 import EditorBridge from '../src/bridge/EditorBridge.js';
 
@@ -40,10 +41,36 @@ function makeTarget(id, name, { isStage = false, scripts = 5, blocksPerScript = 
 function makeVm(targets) {
   let saveCount = 0;
   const loaded = [];
+  const runtime = Object.assign(new EventEmitter(), {
+    targets,
+    extensionManager: { _loadedExtensions: new Map([['music', {}], ['pen', {}]]) },
+    threads: [],
+    _shouldThrow: false,
+    getBlocksJSON: () => ([
+      {
+        info: { opcode: 'music_playDrumForBeats' },
+        json: {
+          type: 'music_playDrumForBeats',
+          args0: [
+            { type: 'input_value', name: 'DRUM' },
+            { type: 'input_value', name: 'BEATS' }
+          ]
+        }
+      }
+    ]),
+    _step: () => {
+      if (runtime._shouldThrow) throw new Error('boom');
+    }
+  });
   return {
-    runtime: {
-      targets,
-      extensionManager: { _loadedExtensions: new Map([['music', {}], ['pen', {}]]) }
+    runtime,
+    greenFlag: () => {
+      runtime.threads = [{ id: 't1' }, { id: 't2' }];
+      runtime.emit('PROJECT_START');
+    },
+    stopAll: () => {
+      runtime.threads = [];
+      runtime.emit('PROJECT_STOP_ALL');
     },
     saveProjectSb3: async () => {
       saveCount += 1;
@@ -145,4 +172,79 @@ test('EditorBridge：getProjectStats 返回统计', () => {
   assert.equal(stats.ok, true);
   assert.equal(stats.sprites, 0);
   assert.deepEqual(stats.extensions, ['music', 'pen']);
+});
+
+test('EditorBridge：getBlockDefinition 静态表与动态扩展', () => {
+  const vm = makeVm([makeTarget('stage', 'Stage', { isStage: true, scripts: 0, blocksPerScript: 0 })]);
+  const bridge = new EditorBridge(vm);
+  const mv = bridge.getBlockDefinition('motion_movesteps');
+  assert.equal(mv.found, true);
+  assert.ok(mv.zh.includes('移动'));
+  assert.ok(mv.inputs.some(i => i.name === 'STEPS'));
+
+  const dyn = bridge.getBlockDefinition('music_playDrumForBeats');
+  assert.equal(dyn.found, true);
+  assert.deepEqual(dyn.inputs.map(i => i.name).sort(), ['BEATS', 'DRUM']);
+
+  const miss = bridge.getBlockDefinition('motion_movestep');
+  assert.equal(miss.found, false);
+  assert.ok(miss.suggestions.includes('motion_movesteps'));
+});
+
+test('EditorBridge：searchBlocks 支持中文与 opcode', () => {
+  const vm = makeVm([makeTarget('stage', 'Stage', { isStage: true, scripts: 0, blocksPerScript: 0 })]);
+  const bridge = new EditorBridge(vm);
+  const zh = bridge.searchBlocks('移动', 5);
+  assert.ok(zh.count > 0);
+  assert.ok(zh.results.some(r => r.opcode.startsWith('motion_')));
+  const en = bridge.searchBlocks('say', 5);
+  assert.ok(en.results.some(r => r.opcode.includes('say')));
+  assert.throws(() => bridge.searchBlocks('   '), /需要关键词/);
+});
+
+test('EditorBridge：assertVariable 变量与列表断言', () => {
+  const stage = makeTarget('stage', 'Stage', { isStage: true, scripts: 0, blocksPerScript: 0, vars: 0 });
+  stage.variables.score = { id: 'score', name: '分数', type: '', value: 10 };
+  stage.variables.items = { id: 'items', name: '背包', type: 'list', value: ['剑', '盾'] };
+  const vm = makeVm([stage]);
+  const bridge = new EditorBridge(vm);
+
+  assert.equal(bridge.assertVariable('stage', '分数', '==', 10).pass, true);
+  assert.equal(bridge.assertVariable('stage', '分数', '>', 9).pass, true);
+  assert.equal(bridge.assertVariable('stage', '分数', '==', 11).pass, false);
+  assert.equal(bridge.assertVariable('stage', '背包', 'contains', '剑').pass, true);
+  assert.equal(bridge.assertVariable('stage', '背包', 'length==', 2).pass, true);
+  assert.throws(() => bridge.assertVariable('stage', '不存在', '==', 1), /找不到变量/);
+  assert.throws(() => bridge.assertVariable('stage', '分数', '≈', 1), /不支持的比较符/);
+});
+
+test('EditorBridge：运行控制与运行时错误采集', async () => {
+  const vm = makeVm([makeTarget('stage', 'Stage', { isStage: true, scripts: 0, blocksPerScript: 0 })]);
+  const bridge = new EditorBridge(vm);
+
+  const started = bridge.startProject();
+  assert.equal(started.running, true);
+  assert.equal(started.threads, 2);
+
+  const quiet = await bridge.waitRuntime(30, { untilIdle: true });
+  assert.equal(quiet.waited >= 0, true);
+  assert.equal(quiet.threads, 2);
+
+  vm.stopAll();
+  const idle = await bridge.waitRuntime(50, { untilIdle: true });
+  assert.equal(idle.running, false);
+
+  // 编译错误事件
+  vm.runtime.emit('COMPILE_ERROR', vm.runtime.targets[0], new Error('编译失败'));
+  // 线程异常事件
+  vm.runtime.emit('STOP_FOR_TARGET', vm.runtime.targets[0], new Error('线程崩了'));
+  // _step 未捕获异常
+  vm.runtime._shouldThrow = true;
+  assert.throws(() => vm.runtime._step(), /boom/);
+
+  const res = bridge.getRuntimeErrors();
+  assert.equal(res.ok, true);
+  assert.equal(res.count, 3);
+  assert.deepEqual(res.errors.map(e => e.type), ['step', 'thread', 'compile']);
+  assert.ok(res.errors[0].message.includes('boom'));
 });

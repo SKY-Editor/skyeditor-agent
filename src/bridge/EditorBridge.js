@@ -887,6 +887,180 @@ export default class EditorBridge {
   }
 
   // ============================================================
+  // M1-B：运行验证闭环（绿旗 / 停止 / 等待 / 运行时错误 / 变量断言）
+  // 铁律：只调用 scratch-vm 官方接口，不改动执行引擎行为。
+  // ============================================================
+
+  /** 挂载运行时错误采集（幂等）。 */
+  _ensureRuntimeErrorHooks() {
+    const runtime = this.getRuntime();
+    if (!runtime) return;
+    if (!Array.isArray(this._runtimeErrors)) this._runtimeErrors = [];
+    if (runtime.__skyErrorHooked) return;
+    runtime.__skyErrorHooked = true;
+    const push = (type, error, target) => {
+      const message = error && (error.message || String(error));
+      this._runtimeErrors.push({
+        type,
+        message: message || '未知错误',
+        stack: error && error.stack ? String(error.stack).slice(0, 1200) : '',
+        targetId: target && target.id ? target.id : null,
+        targetName: target && typeof target.getName === 'function' ? target.getName() : null,
+        at: Date.now(),
+        atText: new Date().toLocaleTimeString('zh-CN', { hour12: false })
+      });
+      if (this._runtimeErrors.length > 20) this._runtimeErrors.shift();
+    };
+    if (typeof runtime.on === 'function') {
+      runtime.on('COMPILE_ERROR', (target, error) => push('compile', error, target));
+      runtime.on('STOP_FOR_TARGET', (target, exception) => {
+        if (exception) push('thread', exception, target);
+      });
+    }
+    // 兜底：包装 _step 捕获未被事件透出的异常（保持原异常继续抛出，不吞错）
+    if (typeof runtime._step === 'function') {
+      const orig = runtime._step.bind(runtime);
+      runtime._step = (...args) => {
+        try {
+          return orig(...args);
+        } catch (e) {
+          push('step', e, null);
+          throw e;
+        }
+      };
+    }
+  }
+
+  /** 启动项目（绿旗）。 */
+  startProject() {
+    this._ensureRuntimeErrorHooks();
+    if (!this.vm || typeof this.vm.greenFlag !== 'function') {
+      throw new Error('当前 vm 不支持 greenFlag');
+    }
+    this.vm.greenFlag();
+    const runtime = this.getRuntime();
+    return {
+      ok: true,
+      running: true,
+      threads: (runtime.threads || []).length,
+      startedAt: Date.now()
+    };
+  }
+
+  /** 停止项目（停止全部）。 */
+  stopProject() {
+    const runtime = this.getRuntime();
+    if (this.vm && typeof this.vm.stopAll === 'function') {
+      this.vm.stopAll();
+    } else if (runtime && typeof runtime.stopAll === 'function') {
+      runtime.stopAll();
+    } else {
+      throw new Error('当前 vm 不支持 stopAll');
+    }
+    return { ok: true, running: false, threads: (runtime.threads || []).length };
+  }
+
+  /**
+   * 等待运行时。
+   * @param {number} ms 最长等待毫秒（默认 1000，上限 10000）
+   * @param {object} [options] { untilIdle: true 时等到没有活跃线程或超时 }
+   */
+  async waitRuntime(ms = 1000, options = {}) {
+    const total = Math.min(10000, Math.max(0, Number(ms) || 0));
+    const untilIdle = !!options.untilIdle;
+    const start = Date.now();
+    if (!untilIdle) {
+      await new Promise(resolve => setTimeout(resolve, total));
+    } else {
+      const deadline = start + total;
+      while (Date.now() < deadline) {
+        if (((this.getRuntime().threads) || []).length === 0) break;
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+    }
+    const waited = Date.now() - start;
+    const threads = (this.getRuntime().threads || []).length;
+    return { ok: true, waited, threads, running: threads > 0 };
+  }
+
+  /** 读取最近运行时错误（环形缓冲，最多 20 条，返回最近 10 条）。 */
+  getRuntimeErrors() {
+    this._ensureRuntimeErrorHooks();
+    return {
+      ok: true,
+      count: this._runtimeErrors.length,
+      errors: this._runtimeErrors.slice(-10).reverse(),
+      running: ((this.getRuntime().threads) || []).length > 0
+    };
+  }
+
+  /**
+   * 断言变量/列表的实时值（M1-09）。
+   * @param {string} targetId 角色 id（舞台用舞台 id）
+   * @param {string} name 变量/列表名
+   * @param {'=='|'!='|'>'|'<'|'>='|'<='|'contains'|'length=='} op
+   * @param {*} expected
+   */
+  assertVariable(targetId, name, op = '==', expected) {
+    const target = this.getTargetById(targetId);
+    if (!target) throw new Error(`找不到角色：${targetId}`);
+    const variables = Object.values(target.variables || {});
+    const variable = variables.find(v => v.name === String(name));
+    if (!variable) {
+      const names = variables.map(v => v.name).slice(0, 20);
+      throw new Error(`角色「${target.getName()}」上找不到变量/列表：${name}（现有：${names.join('、') || '无'}）`);
+    }
+    const actual = variable.value;
+    const isList = Array.isArray(actual);
+    const aText = String(actual);
+    const eText = String(expected);
+    const aNum = Number(actual);
+    const eNum = Number(expected);
+    const numeric =
+      aText.trim() !== '' && eText.trim() !== '' && !Number.isNaN(aNum) && !Number.isNaN(eNum);
+    let pass = false;
+    switch (op) {
+      case '==':
+        pass = numeric ? aNum === eNum : aText === eText;
+        break;
+      case '!=':
+        pass = numeric ? aNum !== eNum : aText !== eText;
+        break;
+      case '>':
+        pass = numeric && aNum > eNum;
+        break;
+      case '<':
+        pass = numeric && aNum < eNum;
+        break;
+      case '>=':
+        pass = numeric && aNum >= eNum;
+        break;
+      case '<=':
+        pass = numeric && aNum <= eNum;
+        break;
+      case 'contains':
+        pass = isList ? actual.map(String).includes(eText) : aText.includes(eText);
+        break;
+      case 'length==':
+        pass = isList && actual.length === Number(expected);
+        break;
+      default:
+        throw new Error(`不支持的比较符：${op}（可用 ==、!=、>、<、>=、<=、contains、length==）`);
+    }
+    return {
+      ok: true,
+      pass,
+      targetId: target.id,
+      targetName: target.getName ? target.getName() : target.name,
+      variable: { id: variable.id, name: variable.name, type: variable.type || '' },
+      op,
+      expected,
+      actual,
+      ...(isList ? { length: actual.length } : {})
+    };
+  }
+
+  // ============================================================
   // M2：完整底层能力（真实写操作 + 舞台识别 + 扩展管理）
   // 铁律：全部走 scratch-vm 原生结构，修改后通过官方事件刷新 UI。
   // ============================================================
@@ -1017,31 +1191,59 @@ export default class EditorBridge {
     }
     try {
       const runtime = this.getRuntime();
-      const json = runtime && typeof runtime.getBlocksJSON === 'function'
+      const raw = runtime && typeof runtime.getBlocksJSON === 'function'
         ? runtime.getBlocksJSON()
         : null;
-      if (json && typeof json === 'object') {
-        for (const category of Object.values(json)) {
-          const blocks = (category && Array.isArray(category.blocks) ? category.blocks : []) || [];
-          for (const blk of blocks) {
-            const info = (blk && blk.info) || blk;
-            if (!info || !info.opcode) continue;
-            const op = info.opcode;
-            if (!map.has(op)) map.set(op, { inputs: new Set(), fields: new Map() });
-            const entry = map.get(op);
-            const jsonInit = info.json || (blk && blk.json) || null;
-            if (jsonInit && typeof jsonInit === 'object') {
-              if (jsonInit.inputs) {
-                for (const name of Object.keys(jsonInit.inputs)) entry.inputs.add(name);
+      // scratch-vm 的 getBlocksJSON() 返回数组（每个元素 { info, json, xml }）；
+      // 兼容旧版 { category: { blocks: [...] } } 对象结构。
+      const list = Array.isArray(raw)
+        ? raw
+        : (raw && typeof raw === 'object'
+          ? Object.values(raw).flatMap(c => (c && Array.isArray(c.blocks) ? c.blocks : []))
+          : []);
+      for (const item of list) {
+        if (!item) continue;
+        const info = item.info || item;
+        const jsonInit = item.json || info.json || {};
+        const op = info.opcode || jsonInit.type || '';
+        if (!op) continue;
+        if (!map.has(op)) map.set(op, { inputs: new Set(), fields: new Map() });
+        const entry = map.get(op);
+        // 扩展积木：arguments 是权威输入/菜单定义
+        const args = (info && info.arguments) || {};
+        for (const [name, arg] of Object.entries(args)) {
+          const t = String((arg && arg.type) || '');
+          if (/field|menu/i.test(t)) {
+            if (!entry.fields.has(name)) entry.fields.set(name, { name, type: t, options: null });
+          } else {
+            entry.inputs.add(name);
+          }
+        }
+        // scratch-blocks JSON：args0/args1... 中的 input_* / field_*
+        for (const key of Object.keys(jsonInit)) {
+          if (!/^args\d+$/.test(key)) continue;
+          const arr = jsonInit[key];
+          if (!Array.isArray(arr)) continue;
+          for (const a of arr) {
+            if (!a || !a.name) continue;
+            const t = String(a.type || '');
+            if (t.startsWith('input_')) {
+              entry.inputs.add(a.name);
+            } else if (t.startsWith('field_')) {
+              if (!entry.fields.has(a.name)) {
+                entry.fields.set(a.name, { name: a.name, type: t, options: a.options || null });
               }
-              if (jsonInit.fields) {
-                for (const name of Object.keys(jsonInit.fields)) {
-                  if (!entry.fields.has(name)) {
-                    const fd = jsonInit.fields[name] || {};
-                    entry.fields.set(name, { name, type: fd.type || '', options: fd.options || null });
-                  }
-                }
-              }
+            }
+          }
+        }
+        // 旧结构兼容：json.inputs / json.fields 键值表
+        if (jsonInit.inputs && typeof jsonInit.inputs === 'object' && !Array.isArray(jsonInit.inputs)) {
+          for (const name of Object.keys(jsonInit.inputs)) entry.inputs.add(name);
+        }
+        if (jsonInit.fields && typeof jsonInit.fields === 'object') {
+          for (const [name, fd] of Object.entries(jsonInit.fields)) {
+            if (!entry.fields.has(name)) {
+              entry.fields.set(name, { name, type: (fd && fd.type) || '', options: (fd && fd.options) || null });
             }
           }
         }
@@ -1050,6 +1252,100 @@ export default class EditorBridge {
       // 动态表不可用时静态白名单兜底
     }
     return map;
+  }
+
+  /** 积木校验表缓存（含已加载扩展的动态定义）。loadExtension 后需 invalidateBlockSchema。 */
+  _getBlockSchemaMap() {
+    if (!this._blockSchemaCache) {
+      this._blockSchemaCache = this._buildBlockSchemaMap();
+    }
+    return this._blockSchemaCache;
+  }
+
+  /** 扩展加载/卸载后调用，下一次查询重建积木表。 */
+  invalidateBlockSchema() {
+    this._blockSchemaCache = null;
+  }
+
+  /**
+   * 查询单个积木的完整定义（M1-01）。
+   * 数据源：静态 BLOCK_SCHEMA + runtime.getBlocksJSON()（已加载扩展）。
+   * @param {string} opcode
+   * @returns {object} { ok, found, opcode, zh, category, inputs, fields, mutationNote, suggestions }
+   */
+  getBlockDefinition(opcode) {
+    const op = String(opcode || '').trim();
+    if (!op) throw new Error('getBlockDefinition 需要 opcode');
+    const map = this._getBlockSchemaMap();
+    const entry = map.get(op);
+    const zh = getZh(op);
+    const category = op.split('_')[0] || '';
+    if (!entry) {
+      const suggestions = [...map.keys()]
+        .filter(k => k.includes(op) || op.includes(k))
+        .slice(0, 5);
+      return {
+        ok: false,
+        found: false,
+        opcode: op,
+        zh,
+        category,
+        error: `未找到积木：${op}`,
+        suggestions
+      };
+    }
+    const mutationNote = op.startsWith('procedures_')
+      ? '自定义积木相关。创建自定义积木请用 addCustomBlock（自动生成 mutation），不要手工拼 mutation。'
+      : op === 'control_stop'
+        ? 'control_stop 需要 mutation（hasnext），建议直接用 setBlockMutation 或 addBlocks 的 mutation 字段。'
+        : '';
+    return {
+      ok: true,
+      found: true,
+      opcode: op,
+      zh,
+      category,
+      inputs: [...entry.inputs].map(name => ({ name })),
+      fields: [...entry.fields.values()].map(f => ({
+        name: f.name,
+        type: f.type || '',
+        options: f.options || null
+      })),
+      mutationNote
+    };
+  }
+
+  /**
+   * 按关键词搜索积木（M1-02）。匹配 opcode 与中文名。
+   * @param {string} keyword
+   * @param {number} [limit=10]
+   */
+  searchBlocks(keyword, limit = 10) {
+    const raw = String(keyword || '').trim();
+    if (!raw) throw new Error('searchBlocks 需要关键词');
+    const kw = raw.toLowerCase();
+    const n = Math.min(30, Math.max(1, Number(limit) || 10));
+    const map = this._getBlockSchemaMap();
+    const scored = [];
+    for (const op of map.keys()) {
+      const zh = getZh(op);
+      const hay = `${op} ${zh}`.toLowerCase();
+      if (!hay.includes(kw)) continue;
+      let score = 40;
+      if (op === kw) score = 100;
+      else if (zh === raw) score = 90;
+      else if (op.startsWith(kw)) score = 80;
+      else if (zh.toLowerCase().startsWith(kw)) score = 70;
+      else if (zh.toLowerCase().includes(kw)) score = 60;
+      scored.push({ opcode: op, zh, category: op.split('_')[0] || '', score });
+    }
+    scored.sort((a, b) => b.score - a.score || a.opcode.localeCompare(b.opcode));
+    return {
+      ok: true,
+      keyword: raw,
+      count: scored.length,
+      results: scored.slice(0, n).map(({ score, ...rest }) => rest)
+    };
   }
 
   /** 取字段实际值（兼容 {name,value} 对象 / 嵌套 value / 数组 / 原始值等格式，递归提取首个标量） */
@@ -1955,6 +2251,8 @@ export default class EditorBridge {
     }
     extMgr.loadExtensionIdSync(extensionId);
     this.invalidateProjectCache();
+    // 扩展会带来新积木定义，重建积木查询表（M1-01）
+    this.invalidateBlockSchema();
     return { ok: true, alreadyLoaded: false, extensionId };
   }
 

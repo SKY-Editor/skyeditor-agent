@@ -29,6 +29,45 @@ const TOOLS = {
     run: (bridge) => bridge.captureProjectContent()
   },
 
+  getBlockDefinition: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'getBlockDefinition',
+        description: '查询单个积木的完整定义：中文名、分类、输入名、字段名/类型/下拉选项、mutation 提示。写积木前用它确认 opcode 与字段名，避免拼错；未找到时返回相似 opcode 建议。',
+        parameters: {
+          type: 'object',
+          properties: {
+            opcode: { type: 'string', description: '积木 opcode，如 motion_movesteps、looks_sayforsecs' }
+          },
+          required: ['opcode'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.getBlockDefinition(args.opcode)
+  },
+
+  searchBlocks: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'searchBlocks',
+        description: '按关键词搜索可用积木，匹配 opcode 与中文名（支持“移动”“克隆”“广播”等中文）。返回 opcode/中文名/分类，最多 30 条。不确定 opcode 时先搜再查定义。',
+        parameters: {
+          type: 'object',
+          properties: {
+            keyword: { type: 'string', description: '搜索关键词，中英文均可' },
+            limit: { type: 'number', description: '返回条数，默认 10，最大 30' }
+          },
+          required: ['keyword'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.searchBlocks(args.keyword, args.limit)
+  },
+
   getProjectOverview: {
     schema: {
       type: 'function',
@@ -227,6 +266,85 @@ const TOOLS = {
       }
     },
     run: (bridge, args) => bridge.exportSnapshot(args.snapshotId)
+  },
+
+  // ============ M1-B：运行验证闭环（绿旗 / 停止 / 等待 / 错误 / 断言） ============
+
+  startProject: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'startProject',
+        description: '启动项目（等同点击绿旗），触发所有“当绿旗被点击”脚本。启动后建议先用 waitRuntime 等待，再用 getRuntimeErrors / assertVariable 验证结果。',
+        parameters: { type: 'object', properties: {}, additionalProperties: false }
+      }
+    },
+    run: (bridge) => bridge.startProject()
+  },
+
+  stopProject: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'stopProject',
+        description: '停止项目全部脚本（等同停止按钮）。不会重置角色位置与变量值。',
+        parameters: { type: 'object', properties: {}, additionalProperties: false }
+      }
+    },
+    run: (bridge) => bridge.stopProject()
+  },
+
+  waitRuntime: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'waitRuntime',
+        description: '等待运行指定毫秒（默认 1000，最大 10000）。untilIdle=true 时等到没有活跃线程或超时。返回等待时长、剩余线程数、是否仍在运行。',
+        parameters: {
+          type: 'object',
+          properties: {
+            ms: { type: 'number', description: '等待毫秒数，默认 1000，最大 10000' },
+            untilIdle: { type: 'boolean', description: '是否等待到没有活跃线程（默认 false）' }
+          },
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.waitRuntime(args.ms, { untilIdle: args.untilIdle })
+  },
+
+  getRuntimeErrors: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'getRuntimeErrors',
+        description: '读取最近的运行时错误（编译错误/线程异常，最多 10 条），含错误信息、出错角色与时间。用于验证脚本运行是否报错。',
+        parameters: { type: 'object', properties: {}, additionalProperties: false }
+      }
+    },
+    run: (bridge) => bridge.getRuntimeErrors()
+  },
+
+  assertVariable: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'assertVariable',
+        description: '断言变量/列表的实时值。op 支持 ==、!=、>、<、>=、<=、contains、length==；返回 pass 与 actual。用于验证运行结果，如“分数 = 10”。',
+        parameters: {
+          type: 'object',
+          properties: {
+            targetId: { type: 'string', description: '变量所属角色 id（舞台变量用舞台 id，均来自 getProjectOverview）' },
+            name: { type: 'string', description: '变量或列表名' },
+            op: { type: 'string', enum: ['==', '!=', '>', '<', '>=', '<=', 'contains', 'length=='], description: '比较符，默认 ==' },
+            expected: { description: '期望值（数字、字符串；length== 时为数字）' }
+          },
+          required: ['targetId', 'name', 'op', 'expected'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.assertVariable(args.targetId, args.name, args.op, args.expected)
   },
 
   // ============ M2：完整底层能力（写积木 / 自定义积木 / 造型 / 变量 / 舞台 / 扩展） ============
@@ -771,11 +889,18 @@ export const PROJECT_TOOL_NAMES = new Set([
   'captureProjectContent',
   'getProjectOverview',
   'getProjectStats',
+  'getBlockDefinition',
+  'searchBlocks',
   'getTargetScripts',
   'getVariables',
   'getCostumes',
   'getSounds',
   'captureStage',
+  'startProject',
+  'stopProject',
+  'waitRuntime',
+  'getRuntimeErrors',
+  'assertVariable',
   'createSnapshot',
   'restoreSnapshot',
   'listSnapshots',
