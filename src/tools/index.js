@@ -22,7 +22,7 @@ const TOOLS = {
       type: 'function',
       function: {
         name: 'captureProjectContent',
-        description: '【工作流第一步·必须最先调用】完整获取当前正在编辑的 Scratch 项目内容（所有角色的积木脚本字典、变量、列表、广播、造型、声音与扩展加载状态），真实序列化 vm 数据并存入项目缓存。调用后应立即向用户展示进度，后续读取类工具（getProjectOverview/getTargetScripts/getVariables/getCostumes）将直接读取该缓存，避免重复解析。',
+        description: '【工作流第一步·必须最先调用】获取当前项目摘要并刷新项目缓存：返回角色清单（id/名称/脚本数/积木数/坐标）、全局变量与列表、广播、扩展与规模统计（约 1–3KB）。完整积木字典只存入内存缓存、不进入上下文，需要细节时用 getTargetScripts / getVariables / getCostumes / getSounds 按需读取。',
         parameters: { type: 'object', properties: {}, additionalProperties: false }
       }
     },
@@ -39,6 +39,18 @@ const TOOLS = {
       }
     },
     run: (bridge) => bridge.getProjectOverview()
+  },
+
+  getProjectStats: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'getProjectStats',
+        description: '获取项目规模统计：角色数、脚本数、积木数、变量数、造型数、声音数、已加载扩展。不返回积木细节，用于快速判断项目体量与工作量。',
+        parameters: { type: 'object', properties: {}, additionalProperties: false }
+      }
+    },
+    run: (bridge) => bridge.getProjectStats()
   },
 
   getTargetScripts: {
@@ -708,6 +720,7 @@ const TOOLS = {
 export const SEARCH_TOOL_NAMES = new Set([
   'captureProjectContent',
   'getProjectOverview',
+  'getProjectStats',
   'getTargetScripts',
   'getVariables',
   'getCostumes',
@@ -757,6 +770,7 @@ export function getToolNames() {
 export const PROJECT_TOOL_NAMES = new Set([
   'captureProjectContent',
   'getProjectOverview',
+  'getProjectStats',
   'getTargetScripts',
   'getVariables',
   'getCostumes',

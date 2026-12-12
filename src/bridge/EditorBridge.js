@@ -62,7 +62,85 @@ export default class EditorBridge {
       targets: targets.map(t => this._serializeTarget(t))
     };
     this.projectCache = snapshot;
-    return snapshot;
+    // M0-04：返回摘要而不是全量序列化。
+    // 完整积木字典只留在 projectCache（内存），避免数 MB JSON 进入模型上下文后被截断。
+    return this._buildProjectSummary(snapshot, loadedExts);
+  }
+
+  /**
+   * 由完整快照生成 ≤2KB 的项目摘要（M0-04）。
+   * 只含：规模统计、角色清单、全局变量/列表、广播、扩展。
+   * 积木细节一律不在此返回，由 getTargetScripts 按需读取。
+   */
+  _buildProjectSummary(snapshot, loadedExts) {
+    const targets = snapshot.targets || [];
+    const stage = targets.find(t => t.isStage) || null;
+    const sprites = targets.filter(t => !t.isStage);
+    const scriptCount = t => Object.values(t.blocks || {}).filter(b => b && b.topLevel).length;
+    const variablesOf = t => (t.variables || []).filter(v => v.type !== 'list' && v.type !== 'broadcast_msg');
+    const listsOf = t => (t.variables || []).filter(v => v.type === 'list');
+    const broadcasts = stage
+      ? (stage.variables || []).filter(v => v.type === 'broadcast_msg').map(v => ({ id: v.id, name: v.name }))
+      : [];
+    return {
+      ok: true,
+      capturedAt: snapshot.capturedAt,
+      capturedAtText: new Date(snapshot.capturedAt).toLocaleString('zh-CN', { hour12: false }),
+      project: {
+        targets: targets.length,
+        sprites: sprites.length,
+        scripts: targets.reduce((n, t) => n + scriptCount(t), 0),
+        blocks: targets.reduce((n, t) => n + (t.blocksCount || 0), 0),
+        variables: targets.reduce((n, t) => n + variablesOf(t).length, 0),
+        lists: targets.reduce((n, t) => n + listsOf(t).length, 0),
+        costumes: targets.reduce((n, t) => n + (t.costumes || []).length, 0),
+        sounds: targets.reduce((n, t) => n + (t.sounds || []).length, 0)
+      },
+      extensions: loadedExts,
+      stage: stage
+        ? {
+            id: stage.id,
+            name: stage.name,
+            scripts: scriptCount(stage),
+            blocks: stage.blocksCount,
+            globalVariables: variablesOf(stage).map(v => ({ id: v.id, name: v.name, value: v.value })),
+            globalLists: listsOf(stage).map(v => ({
+              id: v.id,
+              name: v.name,
+              length: Array.isArray(v.value) ? v.value.length : 0
+            })),
+            costumes: (stage.costumes || []).length,
+            sounds: (stage.sounds || []).length
+          }
+        : null,
+      sprites: sprites.map(t => {
+        // 角色多时只保留最小识别信息，坐标/造型/声音数量交给 getProjectOverview
+        const item = {
+          id: t.id,
+          name: t.name,
+          scripts: scriptCount(t),
+          blocks: t.blocksCount || 0
+        };
+        if (sprites.length <= 20) item.localVariables = variablesOf(t).length;
+        return item;
+      }),
+      broadcasts,
+      note:
+        '这是项目摘要：完整积木字典已存入项目缓存，不进入上下文。需要脚本细节用 getTargetScripts(targetId)；角色坐标/造型/声音清单用 getProjectOverview；变量用 getVariables；规模统计用 getProjectStats。'
+    };
+  }
+
+  /** 项目规模统计（不含积木细节，M0-04）。 */
+  getProjectStats() {
+    const runtime = this.getRuntime();
+    const extMgr = runtime.extensionManager || {};
+    const extensions = [];
+    if (extMgr._loadedExtensions instanceof Map) {
+      for (const [id] of extMgr._loadedExtensions.entries()) extensions.push(id);
+    } else if (extMgr._loadedExtensions) {
+      extensions.push(...Object.keys(extMgr._loadedExtensions));
+    }
+    return { ok: true, ...this._projectStats(), extensions };
   }
 
   /** 返回项目内容缓存；缓存不存在时先即时捕获（惰性兜底）。 */
