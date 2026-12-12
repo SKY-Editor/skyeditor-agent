@@ -19,6 +19,7 @@ import { ChatSession } from '../llm/chatSession.js';
 import { sendChatCompletion } from '../llm/providerAdapters.js';
 import { buildSystemPrompt } from '../prompts/buildSystemPrompt.js';
 import { readAttachment, composeUserContent, supportsVision, MAX_FILES } from './attachments.js';
+import { buildHistoryMessages } from './historySummary.js';
 import {
   SessionList, WelcomePanel, MessageItem, InputBar, AgentSettingsWindow, AgentTakeoverBar, AttachmentPanel, SeaLoader,
   AgentHome, SessionPicker, AgentPluginsPage, currentUserName,
@@ -278,7 +279,8 @@ export default function AIWindow({ bridge, windowEngine, chrome, onClose }) {
           deepThinkEnabled: flags.deepThink,
           smartSearchEnabled: flags.smartSearch
         }),
-        history: sessionMessages,
+        // M0-07：恢复历史时附加"最近工具操作摘要"，避免切回旧会话后重复执行/谎报状态
+        history: buildHistoryMessages(sessionMessages),
         // 工具集按当前智能搜索开关构建（关闭时剔除检索类工具）
         runtimeFlags: {
           deepThinkEnabled: flags.deepThink,
