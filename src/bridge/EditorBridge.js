@@ -1934,6 +1934,247 @@ export default class EditorBridge {
     return { ok: true, deleted };
   }
 
+  // ============================================================
+  // M1-A：脚本编辑能力（复制子树 / 跨角色移动）
+  // ============================================================
+
+  /** 收集积木子树（含 next 链与 inputs 内嵌块、shadow），返回先父后子的顺序。 */
+  _collectSubtree(target, rootIds) {
+    const container = target.blocks;
+    const list = [];
+    const seen = new Set();
+    const walk = id => {
+      if (!id || seen.has(id)) return;
+      const b = container.getBlock(id);
+      if (!b) throw new Error(`找不到积木：${id}`);
+      seen.add(id);
+      list.push(b);
+      for (const inp of Object.values(b.inputs || {})) {
+        if (inp && inp.block) walk(inp.block);
+        if (inp && inp.shadow) walk(inp.shadow);
+      }
+      if (b.next) walk(b.next);
+    };
+    rootIds.forEach(walk);
+    return { list, idSet: seen };
+  }
+
+  /** 递归收集字段里引用的变量/列表 id。 */
+  _collectFieldRefs(fields, out = new Set()) {
+    if (!fields || typeof fields !== 'object') return out;
+    if (Array.isArray(fields)) {
+      fields.forEach(item => this._collectFieldRefs(item, out));
+      return out;
+    }
+    if (typeof fields.id === 'string' && fields.id) out.add(fields.id);
+    if (fields.value && typeof fields.value === 'object') this._collectFieldRefs(fields.value, out);
+    for (const v of Object.values(fields)) {
+      if (v && typeof v === 'object') this._collectFieldRefs(v, out);
+    }
+    return out;
+  }
+
+  /** 跨角色复制前校验：脚本引用的源角色局部变量必须在目标角色中存在。 */
+  _assertNoLocalRefs(sourceTarget, destTarget, list) {
+    const localVars = new Map();
+    for (const v of Object.values(sourceTarget.variables || {})) {
+      if (v && v.type !== 'broadcast_msg') localVars.set(v.id, v);
+    }
+    if (localVars.size === 0) return;
+    const destVarIds = new Set(Object.keys(destTarget.variables || {}));
+    const hits = [];
+    for (const b of list) {
+      const refs = this._collectFieldRefs(b.fields, new Set());
+      for (const refId of refs) {
+        if (localVars.has(refId) && !destVarIds.has(refId)) {
+          hits.push({ blockId: b.id, opcode: b.opcode, variable: localVars.get(refId).name });
+        }
+      }
+    }
+    if (hits.length > 0) {
+      const names = [...new Set(hits.map(h => h.variable))].join('、');
+      throw new Error(`跨角色移动被拒绝：脚本引用了源角色局部变量「${names}」，目标角色没有这些变量。请先把变量设为全局或改用全局变量后再移动。`);
+    }
+  }
+
+  /** 把源角色指定子树复制到目标角色，返回新 id 映射。 */
+  _cloneSubtreeToTarget(sourceTarget, destTarget, rootIds, options = {}) {
+    const { list } = this._collectSubtree(sourceTarget, rootIds);
+    const idMap = new Map();
+    const ts = Date.now();
+    list.forEach((b, i) => idMap.set(b.id, `m3b_${ts}_${i}`));
+    const rootSet = new Set(rootIds);
+    const offset = Number(options.offset) || 0;
+    const roots = [];
+    for (const b of list) {
+      const newId = idMap.get(b.id);
+      const isRoot = rootSet.has(b.id);
+      const data = {
+        id: newId,
+        opcode: b.opcode,
+        next: b.next && idMap.has(b.next) ? idMap.get(b.next) : null,
+        parent: b.parent && idMap.has(b.parent) ? idMap.get(b.parent) : null,
+        inputs: {},
+        fields: JSON.parse(JSON.stringify(b.fields || {})),
+        shadow: !!b.shadow,
+        topLevel: !!isRoot
+      };
+      if (isRoot) {
+        data.x = (Number(b.x) || 0) + offset;
+        data.y = (Number(b.y) || 0) + offset;
+      }
+      if (b.mutation) data.mutation = JSON.parse(JSON.stringify(b.mutation));
+      for (const [name, inp] of Object.entries(b.inputs || {})) {
+        if (!inp) continue;
+        data.inputs[name] = {
+          name,
+          block: inp.block && idMap.has(inp.block) ? idMap.get(inp.block) : null,
+          shadow: inp.shadow && idMap.has(inp.shadow) ? idMap.get(inp.shadow) : null
+        };
+      }
+      destTarget.blocks.createBlock(data);
+      if (isRoot) roots.push(newId);
+    }
+    destTarget.blocks.resetCache();
+    return { roots, newIds: list.map(b => idMap.get(b.id)), count: list.length };
+  }
+
+  /**
+   * 深拷贝积木子树（M1-04），复制为同角色内的独立脚本。
+   * @param {string} targetId
+   * @param {string|string[]} blockIds 要复制的根积木 id（可多个）
+   * @param {object} [options] { offset: 新脚本相对原位置的偏移，默认 40 }
+   */
+  duplicateBlocks(targetId, blockIds, options = {}) {
+    const resolved = this.resolveTargetId(targetId);
+    const target = this.getTargetById(resolved);
+    if (!target) throw new Error(`找不到角色: ${resolved}`);
+    const ids = (Array.isArray(blockIds) ? blockIds : [blockIds]).filter(Boolean);
+    if (ids.length === 0) throw new Error('duplicateBlocks 需要 blockIds（至少一个积木 id）');
+    const cloned = this._cloneSubtreeToTarget(target, target, ids, {
+      offset: options.offset === undefined ? 40 : Number(options.offset)
+    });
+    this.vm.emitWorkspaceUpdate();
+    this.invalidateProjectCache();
+    return {
+      ok: true,
+      targetId: target.id,
+      duplicatedFrom: ids,
+      newBlockIds: cloned.roots,
+      blockCount: cloned.count
+    };
+  }
+
+  /**
+   * 跨角色移动脚本（M1-03）：复制子树到目标角色后删除源块。
+   * 目标角色缺源角色局部变量时拒绝，避免产生无效引用。
+   */
+  moveBlocks(targetId, blockIds, toTargetId) {
+    const srcId = this.resolveTargetId(targetId);
+    const src = this.getTargetById(srcId);
+    if (!src) throw new Error(`找不到源角色: ${srcId}`);
+    if (!toTargetId) throw new Error('moveBlocks 需要 toTargetId（目标角色 id）');
+    const dest = this.getTargetById(toTargetId);
+    if (!dest) throw new Error(`找不到目标角色: ${toTargetId}`);
+    if (dest.id === src.id) {
+      throw new Error('moveBlocks 用于跨角色移动；同角色内请用 duplicateBlocks 或 cleanUpBlocks');
+    }
+    const ids = (Array.isArray(blockIds) ? blockIds : [blockIds]).filter(Boolean);
+    if (ids.length === 0) throw new Error('moveBlocks 需要 blockIds（至少一个积木 id）');
+    const { list } = this._collectSubtree(src, ids);
+    this._assertNoLocalRefs(src, dest, list);
+    const cloned = this._cloneSubtreeToTarget(src, dest, ids, { offset: 0 });
+    const del = this.deleteBlocks(src.id, list.map(b => b.id));
+    this.vm.emitWorkspaceUpdate();
+    if (typeof this.vm.emitTargetsUpdate === 'function') this.vm.emitTargetsUpdate();
+    this.invalidateProjectCache();
+    return {
+      ok: true,
+      from: src.id,
+      to: dest.id,
+      newBlockIds: cloned.roots,
+      movedBlocks: cloned.count,
+      deleted: del.deleted.filter(d => d.deleted).length
+    };
+  }
+
+  /**
+   * 读取工作区布局（M1-05）：顶层脚本坐标/规模 + 注释。
+   * 用于判断脚本是否堆叠、向用户描述改动位置。
+   */
+  getWorkspaceLayout(targetId) {
+    const target = this.getTargetById(this.resolveTargetId(targetId));
+    const dict = (target.blocks && target.blocks._blocks) || {};
+    const scripts = [];
+    for (const b of Object.values(dict)) {
+      if (!b || !b.topLevel) continue;
+      let count = 0;
+      const walk = id => {
+        const cur = dict[id];
+        if (!cur) return;
+        count += 1;
+        for (const inp of Object.values(cur.inputs || {})) {
+          if (inp && inp.block) walk(inp.block);
+          if (inp && inp.shadow) walk(inp.shadow);
+        }
+        if (cur.next) walk(cur.next);
+      };
+      walk(b.id);
+      scripts.push({
+        blockId: b.id,
+        opcode: b.opcode,
+        zh: getZh(b.opcode),
+        x: Number(b.x) || 0,
+        y: Number(b.y) || 0,
+        blocks: count
+      });
+    }
+    scripts.sort((a, b) => a.y - b.y || a.x - b.x);
+    const comments = Object.values(target.comments || {}).map(c => ({
+      id: c.id,
+      blockId: c.blockId || null,
+      text: c.text || '',
+      x: c.x,
+      y: c.y,
+      minimized: !!c.minimized
+    }));
+    return {
+      ok: true,
+      targetId: target.id,
+      targetName: target.getName ? target.getName() : target.name,
+      scriptCount: scripts.length,
+      scripts,
+      comments
+    };
+  }
+
+  /**
+   * 滚动定位到指定积木（M1-05），让用户看见 AI 正在改的脚本。
+   * 依赖 Blockly 工作区；积木不在当前编辑角色时返回明确错误。
+   */
+  scrollToBlock(targetId, blockId) {
+    if (!blockId) throw new Error('scrollToBlock 需要 blockId');
+    const target = this.getTargetById(this.resolveTargetId(targetId));
+    const editing = this.vm.editingTarget;
+    if (editing && target && editing.id !== target.id) {
+      throw new Error(`积木 ${blockId} 不在当前编辑角色「${editing.getName ? editing.getName() : editing.name}」中，请先 switchTarget 切换角色`);
+    }
+    const ws = this.vm.workspace ||
+      (typeof Blockly !== 'undefined' && Blockly.getMainWorkspace ? Blockly.getMainWorkspace() : null);
+    if (!ws) throw new Error('Blockly 工作区不可用，无法滚动定位');
+    const block = typeof ws.getBlockById === 'function' ? ws.getBlockById(blockId) : null;
+    if (!block) throw new Error(`工作区中找不到积木 ${blockId}（可能已被删除或不在当前角色）`);
+    if (typeof ws.centerOnBlock === 'function') {
+      ws.centerOnBlock(blockId);
+    } else if (typeof block.getRelativeToSurfaceXY === 'function' && typeof ws.scrollCenter === 'function') {
+      const xy = block.getRelativeToSurfaceXY();
+      ws.scrollCenter(xy.x, xy.y);
+    }
+    if (typeof block.select === 'function') block.select();
+    const xy = typeof block.getRelativeToSurfaceXY === 'function' ? block.getRelativeToSurfaceXY() : null;
+    return { ok: true, blockId, x: xy ? xy.x : null, y: xy ? xy.y : null };
+  }
+
   /**
    * 列出角色内已定义的自定义积木（procedures）。
    * mode='overview' 返回名称/参数/warp 摘要；mode='full' 额外返回 definition/prototype 完整 block JSON 供 AI 参考复制。

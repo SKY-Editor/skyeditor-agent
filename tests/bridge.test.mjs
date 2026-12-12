@@ -4,6 +4,20 @@ import { EventEmitter } from 'node:events';
 import SnapshotStore from '../src/bridge/SnapshotStore.js';
 import EditorBridge from '../src/bridge/EditorBridge.js';
 
+function makeContainer(dict) {
+  return {
+    _blocks: dict,
+    getBlock: id => dict[id] || null,
+    createBlock: data => {
+      dict[data.id] = data;
+    },
+    deleteBlock: id => {
+      delete dict[id];
+    },
+    resetCache: () => {}
+  };
+}
+
 function makeTarget(id, name, { isStage = false, scripts = 5, blocksPerScript = 4, vars = 0, costumes = 2, sounds = 1 } = {}) {
   const dict = {};
   for (let s = 0; s < scripts; s += 1) {
@@ -29,7 +43,7 @@ function makeTarget(id, name, { isStage = false, scripts = 5, blocksPerScript = 
     size: 100,
     visible: true,
     currentCostume: 0,
-    blocks: { _blocks: dict },
+    blocks: makeContainer(dict),
     variables,
     sprite: {
       costumes: Array.from({ length: costumes }, (_, i) => ({ name: `c${i}`, assetId: `a${i}`, dataFormat: 'svg' })),
@@ -64,6 +78,10 @@ function makeVm(targets) {
   });
   return {
     runtime,
+    editingTarget: targets[0] || null,
+    workspace: null,
+    emitWorkspaceUpdate: () => {},
+    emitTargetsUpdate: () => {},
     greenFlag: () => {
       runtime.threads = [{ id: 't1' }, { id: 't2' }];
       runtime.emit('PROJECT_START');
@@ -247,4 +265,83 @@ test('EditorBridge：运行控制与运行时错误采集', async () => {
   assert.equal(res.count, 3);
   assert.deepEqual(res.errors.map(e => e.type), ['step', 'thread', 'compile']);
   assert.ok(res.errors[0].message.includes('boom'));
+});
+
+test('EditorBridge：duplicateBlocks 深拷贝子树并重生 id', () => {
+  const stage = makeTarget('stage', 'Stage', { isStage: true, scripts: 0, blocksPerScript: 0 });
+  const dict = stage.blocks._blocks;
+  dict.root = { id: 'root', opcode: 'event_whenflagclicked', topLevel: true, next: 'say', parent: null, x: 100, y: 200, inputs: {}, fields: {} };
+  dict.say = { id: 'say', opcode: 'looks_say', topLevel: false, next: null, parent: 'root', inputs: { MESSAGE: { name: 'MESSAGE', block: null, shadow: 'msg' } }, fields: {} };
+  dict.msg = { id: 'msg', opcode: 'text', topLevel: false, next: null, parent: 'say', inputs: {}, fields: { TEXT: { name: 'TEXT', value: '你好' } }, shadow: true };
+  const vm = makeVm([stage]);
+  const bridge = new EditorBridge(vm);
+  const res = bridge.duplicateBlocks('stage', ['root']);
+  assert.equal(res.ok, true);
+  assert.equal(res.blockCount, 3);
+  assert.equal(res.newBlockIds.length, 1);
+  const newRootId = res.newBlockIds[0];
+  const newRoot = dict[newRootId];
+  assert.equal(newRoot.topLevel, true);
+  assert.equal(newRoot.x, 140);
+  assert.equal(newRoot.y, 240);
+  assert.notEqual(newRoot.next, 'say');
+  const newSay = dict[newRoot.next];
+  assert.equal(newSay.opcode, 'looks_say');
+  assert.equal(newSay.parent, newRootId);
+  const newMsg = dict[newSay.inputs.MESSAGE.shadow];
+  assert.equal(newMsg.opcode, 'text');
+  assert.equal(newMsg.fields.TEXT.value, '你好');
+  assert.equal(dict.root.next, 'say');
+  assert.equal(dict.say.parent, 'root');
+});
+
+test('EditorBridge：moveBlocks 跨角色移动与局部变量保护', () => {
+  const stage = makeTarget('stage', 'Stage', { isStage: true, scripts: 0, blocksPerScript: 0 });
+  const a = makeTarget('a', '角色A', { scripts: 0, blocksPerScript: 0 });
+  const b = makeTarget('b', '角色B', { scripts: 0, blocksPerScript: 0 });
+  a.blocks._blocks.root = { id: 'root', opcode: 'event_whenflagclicked', topLevel: true, next: 'say', parent: null, x: 0, y: 0, inputs: {}, fields: {} };
+  a.blocks._blocks.say = { id: 'say', opcode: 'looks_say', topLevel: false, next: null, parent: 'root', inputs: {}, fields: {} };
+  const vm = makeVm([stage, a, b]);
+  const bridge = new EditorBridge(vm);
+  const res = bridge.moveBlocks('a', ['root'], 'b');
+  assert.equal(res.ok, true);
+  assert.equal(res.movedBlocks, 2);
+  assert.equal(a.blocks._blocks.root, undefined);
+  assert.equal(Object.keys(b.blocks._blocks).length, 2);
+  assert.equal(b.blocks._blocks[res.newBlockIds[0]].topLevel, true);
+
+  const c = makeTarget('c', '角色C', { scripts: 0, blocksPerScript: 0 });
+  c.variables.v1 = { id: 'v1', name: '分数', type: '', value: 0 };
+  c.blocks._blocks.root2 = { id: 'root2', opcode: 'data_setvariableto', topLevel: true, next: null, parent: null, x: 0, y: 0, inputs: {}, fields: { VARIABLE: { name: 'VARIABLE', value: '分数', id: 'v1' } } };
+  const vm2 = makeVm([stage, c, b]);
+  const bridge2 = new EditorBridge(vm2);
+  assert.throws(() => bridge2.moveBlocks('c', ['root2'], 'b'), /局部变量/);
+  assert.ok(c.blocks._blocks.root2);
+});
+
+test('EditorBridge：getWorkspaceLayout 与 scrollToBlock', () => {
+  const stage = makeTarget('stage', 'Stage', { isStage: true, scripts: 0, blocksPerScript: 0 });
+  const dict = stage.blocks._blocks;
+  dict.s2 = { id: 's2', opcode: 'event_whenkeypressed', topLevel: true, next: null, parent: null, x: 400, y: 300, inputs: {}, fields: {} };
+  dict.s1 = { id: 's1', opcode: 'event_whenflagclicked', topLevel: true, next: 's1b', parent: null, x: 100, y: 50, inputs: {}, fields: {} };
+  dict.s1b = { id: 's1b', opcode: 'motion_movesteps', topLevel: false, next: null, parent: 's1', inputs: {}, fields: {} };
+  stage.comments = { c1: { id: 'c1', blockId: 's1', text: '入口', x: 90, y: 40, minimized: false } };
+  const vm = makeVm([stage]);
+  const bridge = new EditorBridge(vm);
+  const layout = bridge.getWorkspaceLayout('stage');
+  assert.equal(layout.scriptCount, 2);
+  assert.deepEqual(layout.scripts.map(s => s.blockId), ['s1', 's2']);
+  assert.equal(layout.scripts[0].blocks, 2);
+  assert.equal(layout.comments.length, 1);
+  assert.equal(layout.comments[0].text, '入口');
+
+  let centered = null;
+  vm.workspace = {
+    getBlockById: id => (id === 's1' ? { getRelativeToSurfaceXY: () => ({ x: 100, y: 50 }), select: () => {} } : null),
+    centerOnBlock: id => { centered = id; }
+  };
+  const scrolled = bridge.scrollToBlock('stage', 's1');
+  assert.equal(scrolled.ok, true);
+  assert.equal(centered, 's1');
+  assert.throws(() => bridge.scrollToBlock('stage', 'missing'), /找不到积木/);
 });

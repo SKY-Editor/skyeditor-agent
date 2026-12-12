@@ -467,6 +467,87 @@ const TOOLS = {
     run: (bridge, args) => bridge.deleteBlocks(args.targetId, args.blockIds)
   },
 
+  duplicateBlocks: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'duplicateBlocks',
+        description: '深拷贝积木子树为同角色内的独立脚本：自动重生成所有积木 id，保留 inputs/fields/mutation/shadow。返回新脚本根积木 id。',
+        parameters: {
+          type: 'object',
+          properties: {
+            targetId: { type: 'string', description: '角色 id（来自 getProjectOverview）' },
+            blockIds: { type: 'array', description: '要复制的根积木 id 列表', items: { type: 'string' } },
+            offset: { type: 'number', description: '新脚本相对原位置的偏移像素，默认 40' }
+          },
+          required: ['targetId', 'blockIds'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.duplicateBlocks(args.targetId, args.blockIds, { offset: args.offset })
+  },
+
+  moveBlocks: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'moveBlocks',
+        description: '跨角色移动脚本：把源角色的积木子树复制到目标角色并删除源块。脚本引用源角色局部变量且目标没有同名变量时会拒绝，需先把变量设为全局。',
+        parameters: {
+          type: 'object',
+          properties: {
+            targetId: { type: 'string', description: '源角色 id（来自 getProjectOverview）' },
+            blockIds: { type: 'array', description: '要移动的根积木 id 列表', items: { type: 'string' } },
+            toTargetId: { type: 'string', description: '目标角色 id（来自 getProjectOverview）' }
+          },
+          required: ['targetId', 'blockIds', 'toTargetId'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.moveBlocks(args.targetId, args.blockIds, args.toTargetId)
+  },
+
+  getWorkspaceLayout: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'getWorkspaceLayout',
+        description: '读取角色工作区布局：每个顶层脚本的根积木 id、opcode、坐标 x/y、积木数与注释。用于判断脚本是否堆叠、向用户描述改动位置。',
+        parameters: {
+          type: 'object',
+          properties: {
+            targetId: { type: 'string', description: '角色 id（来自 getProjectOverview）' }
+          },
+          required: ['targetId'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.getWorkspaceLayout(args.targetId)
+  },
+
+  scrollToBlock: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'scrollToBlock',
+        description: '滚动工作区并选中指定积木，让用户直接看到 AI 改动的位置。积木不在当前编辑角色时先 switchTarget。',
+        parameters: {
+          type: 'object',
+          properties: {
+            targetId: { type: 'string', description: '角色 id' },
+            blockId: { type: 'string', description: '要定位的积木 id' }
+          },
+          required: ['targetId', 'blockId'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.scrollToBlock(args.targetId, args.blockId)
+  },
+
   getCustomBlocks: {
     schema: {
       type: 'function',
@@ -845,6 +926,7 @@ export const SEARCH_TOOL_NAMES = new Set([
   'getSounds',
   'captureStage',
   'getStageState',
+  'getWorkspaceLayout',
   'getCustomBlocks',
   'listExtensions'
 ]);
@@ -896,6 +978,8 @@ export const PROJECT_TOOL_NAMES = new Set([
   'getCostumes',
   'getSounds',
   'captureStage',
+  'getWorkspaceLayout',
+  'scrollToBlock',
   'startProject',
   'stopProject',
   'waitRuntime',
@@ -912,6 +996,8 @@ export const PROJECT_TOOL_NAMES = new Set([
   'addBlocks',
   'addCustomBlock',
   'deleteBlocks',
+  'duplicateBlocks',
+  'moveBlocks',
   'getCustomBlocks',
   'setVariableValue',
   'addCostumeFromSvg',
