@@ -858,6 +858,32 @@ export default class EditorBridge {
     return { ok: true, snapshotId, fileName, bytes: blob.size };
   }
 
+  /**
+   * 导出当前项目为 .sb3 并触发浏览器下载（M1-24）。
+   * 无 document 环境（单测/Node）只返回文件信息，downloaded=false。
+   */
+  async exportSb3(fileName = 'sky-project') {
+    if (!this.vm || typeof this.vm.saveProjectSb3 !== 'function') {
+      throw new Error('当前 vm 不支持 saveProjectSb3');
+    }
+    const blob = await this.vm.saveProjectSb3();
+    const safe = String(fileName || 'sky-project').replace(/[\\/:*?"<>|]/g, '_').trim() || 'sky-project';
+    const finalName = safe.toLowerCase().endsWith('.sb3') ? safe : `${safe}.sb3`;
+    let downloaded = false;
+    if (typeof document !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = finalName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      downloaded = true;
+    }
+    return { ok: true, fileName: finalName, bytes: blob.size, downloaded };
+  }
+
   /** 项目规模统计（快照元信息与项目摘要共用）。 */
   _projectStats() {
     const targets = this.getRuntime().targets || [];

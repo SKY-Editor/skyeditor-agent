@@ -268,6 +268,24 @@ const TOOLS = {
     run: (bridge, args) => bridge.exportSnapshot(args.snapshotId)
   },
 
+  exportSb3: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'exportSb3',
+        description: '把当前项目导出为 .sb3 并触发浏览器下载。fileName 可选（缺省 sky-project，自动补 .sb3）。返回文件名与字节数。',
+        parameters: {
+          type: 'object',
+          properties: {
+            fileName: { type: 'string', description: '可选，导出文件名（不带或带 .sb3 均可）' }
+          },
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.exportSb3(args.fileName)
+  },
+
   // ============ M1-B：运行验证闭环（绿旗 / 停止 / 等待 / 错误 / 断言） ============
 
   startProject: {
@@ -1237,6 +1255,7 @@ export const PROJECT_TOOL_NAMES = new Set([
   'listSnapshots',
   'deleteSnapshot',
   'exportSnapshot',
+  'exportSb3',
   'getStageState',
   'setBlockField',
   'setBlockMutation',

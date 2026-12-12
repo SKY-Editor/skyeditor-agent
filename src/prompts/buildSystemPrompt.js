@@ -198,6 +198,7 @@ export function buildSystemPrompt(agent, runtimeFlags) {
     '- 自定义积木：删除用 deleteCustomBlock（proccode 匹配，连带删除定义/原型/调用块）。',
     '- 输入槽再编辑：用 setBlockInput 修改积木输入槽内部内容（标量自动生成 shadow；{blocks:[...]} 整体替换内嵌子块，如把数值槽换成布尔积木、把变量槽换成自定义积木胶囊）。',
     '- 布局整理：新增独立脚本后调用 cleanUpBlocks 自动整理积木排布。',
+    '- 导出：需要把项目保存为文件时用 exportSb3（触发浏览器下载 .sb3）；回滚项目用 restoreSnapshot。',
     '- 声音：查看用 getSounds（或 getProjectOverview 的声音清单）。',
     '- 扩展：listExtensions 查看已加载/可加载扩展，loadExtension 加载内置扩展（如 music、pen、videoSensing、text2speech）。',
     '',

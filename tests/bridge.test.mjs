@@ -486,3 +486,14 @@ test('EditorBridge：setSpriteProps / renameSprite', () => {
   assert.throws(() => bridge.renameSprite('b', '角色A'), /已存在/);
   assert.throws(() => bridge.renameSprite('stage', 'x'), /不能重命名舞台/);
 });
+
+test('EditorBridge：exportSb3 返回文件信息并清理非法字符', async () => {
+  const vm = makeVm([makeTarget('stage', 'Stage', { isStage: true, scripts: 0, blocksPerScript: 0 })]);
+  const bridge = new EditorBridge(vm);
+  const res = await bridge.exportSb3('我的项目');
+  assert.equal(res.fileName, '我的项目.sb3');
+  assert.equal(res.bytes, 9);
+  assert.equal(res.downloaded, false);
+  const res2 = await bridge.exportSb3('a/b:c.sb3');
+  assert.equal(res2.fileName, 'a_b_c.sb3');
+});
