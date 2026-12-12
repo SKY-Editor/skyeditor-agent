@@ -23,6 +23,8 @@ const MENU_INPUT_NAMES = new Set(['TO', 'TOWARDS', 'BROADCAST_INPUT', 'BROADCAST
 // 保证空项目下标准积木也能用，避免「合法字段: []」误拒。
 const GENERIC_CONTENT_NAMES = new Set(['TEXT', 'MESSAGE', 'NUM', 'VALUE', 'ITEM', 'QUESTION', 'ANSWER', 'SECS', 'STEPS', 'TIMES']);
 
+import SnapshotStore from './SnapshotStore.js';
+
 export default class EditorBridge {
   constructor(vm) {
     if (!vm) throw new Error('EditorBridge: vm 实例必传');
@@ -30,6 +32,8 @@ export default class EditorBridge {
     // 项目内容缓存：captureProjectContent 写入完整序列化快照，
     // 读取类工具优先查缓存；任何写操作后通过 invalidateProjectCache 失效。
     this.projectCache = null;
+    // 项目快照仓库（内存 LRU）：对外只暴露 snapshotId，快照本体不进模型上下文。
+    this.snapshots = new SnapshotStore({ max: 10 });
   }
 
   /**
@@ -653,13 +657,56 @@ export default class EditorBridge {
     });
   }
 
-  /** 创建项目快照（返回值可直接交给 vm.loadProject） */
-  createSnapshot() {
-    return this.vm.saveProjectSb3();
+  /**
+   * 创建项目快照（M0-03 修复）。
+   * 旧实现直接返回 Blob，经工具层 JSON.stringify 后变成 "{}"，导致回滚必然失败。
+   * 现在快照本体存入 SnapshotStore，只返回可安全进上下文的元信息。
+   * @param {string} [label] 快照名称（便于用户识别）
+   * @param {string} [source] 'manual'（默认）/ 'auto'（写操作前自动创建）
+   * @returns {Promise<object>} { ok, snapshotId, bytes, label, createdAt, createdAtText, stats }
+   */
+  async createSnapshot(label, source = 'manual') {
+    const stats = this._projectStats();
+    let blob;
+    try {
+      blob = await this.vm.saveProjectSb3();
+    } catch (e) {
+      throw new Error(`创建快照失败：${(e && e.message) || e}`);
+    }
+    const defaultLabel = `快照 ${new Date().toLocaleString('zh-CN', { hour12: false })}`;
+    return {
+      ok: true,
+      ...this.snapshots.create(blob, {
+        label: label || defaultLabel,
+        source,
+        stats
+      })
+    };
   }
 
-  /** 回滚快照；失败时自动用当前项目状态恢复（双保险） */
-  async restoreSnapshot(snapshot) {
+  /**
+   * 回滚快照（M0-03 修复）。
+   * @param {string} snapshotId 来自 createSnapshot / listSnapshots
+   * 兼容：旧调用可能直接传 Blob（内部迁移期），但模型侧只允许传 id。
+   */
+  async restoreSnapshot(snapshotId) {
+    let blob = null;
+    let restoredFrom = '';
+    if (typeof snapshotId === 'string' && snapshotId) {
+      blob = this.snapshots.get(snapshotId);
+      if (!blob) {
+        throw new Error(
+          `找不到快照：${snapshotId}（可能已被 LRU 淘汰或页面刷新后失效，可用 listSnapshots 查看当前可用快照）`
+        );
+      }
+      restoredFrom = snapshotId;
+    } else if (snapshotId && typeof snapshotId === 'object') {
+      // 兼容旧版本：直接给 Blob
+      blob = snapshotId;
+      restoredFrom = 'inline-blob';
+    }
+    if (!blob) throw new Error('restoreSnapshot 需要 snapshotId（来自 createSnapshot / listSnapshots）');
+
     let backup = null;
     try {
       backup = await this.vm.saveProjectSb3();
@@ -667,20 +714,98 @@ export default class EditorBridge {
       // 备份失败，继续尝试直接回滚
     }
     try {
-      await this.vm.loadProject(snapshot);
+      await this.vm.loadProject(blob);
       this.invalidateProjectCache();
-      return { ok: true };
+      return { ok: true, restoredFrom };
     } catch (e) {
       if (backup) {
         try {
           await this.vm.loadProject(backup);
         } catch (e2) {
-          // 恢复失败
+          // 恢复失败：保持当前状态，向上抛错让工具层如实转述
         }
       }
       this.invalidateProjectCache();
-      return { ok: false, error: e.message || String(e) };
+      throw new Error(`回滚失败：${(e && e.message) || e}`);
     }
+  }
+
+  /** 列出当前可用快照（仅元信息）。 */
+  listSnapshots() {
+    return {
+      ok: true,
+      count: this.snapshots.size,
+      max: this.snapshots.max,
+      snapshots: this.snapshots.list()
+    };
+  }
+
+  /** 删除指定快照。 */
+  deleteSnapshot(snapshotId) {
+    const ok = this.snapshots.delete(snapshotId);
+    if (!ok) throw new Error(`找不到快照：${snapshotId}`);
+    return { ok: true, snapshotId, count: this.snapshots.size };
+  }
+
+  /** 导出快照元信息（真正下载由 UI 调 downloadSnapshot，避免模型误触发浏览器下载）。 */
+  exportSnapshot(snapshotId) {
+    const blob = this.snapshots.get(snapshotId);
+    if (!blob) throw new Error(`找不到快照：${snapshotId}`);
+    return {
+      ok: true,
+      snapshotId,
+      bytes: typeof blob.size === 'number' ? blob.size : 0,
+      mimeType: blob.type || 'application/x.scratch.sb3',
+      fileName: `sky-project-${snapshotId}.sb3`,
+      hint: '已准备导出信息；用户可在快照列表中点击下载'
+    };
+  }
+
+  /** UI 专用：触发浏览器下载快照（不暴露给模型工具）。 */
+  downloadSnapshot(snapshotId) {
+    const blob = this.snapshots.get(snapshotId);
+    if (!blob) throw new Error(`找不到快照：${snapshotId}`);
+    if (typeof document === 'undefined' || typeof URL === 'undefined' || !URL.createObjectURL) {
+      throw new Error('当前环境不支持下载');
+    }
+    const fileName = `sky-project-${snapshotId}.sb3`;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    return { ok: true, snapshotId, fileName, bytes: blob.size };
+  }
+
+  /** 项目规模统计（快照元信息与项目摘要共用）。 */
+  _projectStats() {
+    const targets = this.getRuntime().targets || [];
+    let scripts = 0;
+    let blocks = 0;
+    let variables = 0;
+    let costumes = 0;
+    let sounds = 0;
+    targets.forEach(t => {
+      const dict = (t.blocks && t.blocks._blocks) || {};
+      const ids = Object.keys(dict);
+      blocks += ids.length;
+      scripts += ids.filter(id => dict[id] && dict[id].topLevel).length;
+      variables += Object.keys(t.variables || {}).length;
+      costumes += ((t.sprite && t.sprite.costumes) || []).length;
+      sounds += ((t.sprite && t.sprite.sounds) || []).length;
+    });
+    return {
+      targets: targets.length,
+      sprites: Math.max(0, targets.length - 1),
+      scripts,
+      blocks,
+      variables,
+      costumes,
+      sounds
+    };
   }
 
   // ============================================================

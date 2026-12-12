@@ -135,11 +135,17 @@ const TOOLS = {
       type: 'function',
       function: {
         name: 'createSnapshot',
-        description: '创建当前项目的完整快照（可回滚）。在修改前调用以保证可恢复。返回快照对象。',
-        parameters: { type: 'object', properties: {}, additionalProperties: false }
+        description: '创建当前项目的完整快照（可回滚）。修改前调用以保证可恢复。返回 snapshotId 与元信息（不含项目数据），回滚时只传 snapshotId。',
+        parameters: {
+          type: 'object',
+          properties: {
+            label: { type: 'string', description: '可选，快照名称（建议写明动作，如“添加跳跃脚本前”）' }
+          },
+          additionalProperties: false
+        }
       }
     },
-    run: (bridge) => bridge.createSnapshot()
+    run: (bridge, args) => bridge.createSnapshot(args.label)
   },
 
   restoreSnapshot: {
@@ -147,18 +153,68 @@ const TOOLS = {
       type: 'function',
       function: {
         name: 'restoreSnapshot',
-        description: '将项目回滚到指定快照。失败时自动恢复当前状态。',
+        description: '将项目回滚到指定快照。snapshotId 来自 createSnapshot 或 listSnapshots；找不到时工具会报错并列出可用快照数量。',
         parameters: {
           type: 'object',
           properties: {
-            snapshot: { description: '来自 createSnapshot 返回的快照对象' }
+            snapshotId: { type: 'string', description: '快照 id，如 snap-xxxx' }
           },
-          required: ['snapshot'],
+          required: ['snapshotId'],
           additionalProperties: false
         }
       }
     },
-    run: (bridge, args) => bridge.restoreSnapshot(args.snapshot)
+    run: (bridge, args) => bridge.restoreSnapshot(args.snapshotId)
+  },
+
+  listSnapshots: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'listSnapshots',
+        description: '列出当前可用的项目快照（id/名称/大小/时间/项目统计）。用于回滚前确认目标快照。',
+        parameters: { type: 'object', properties: {}, additionalProperties: false }
+      }
+    },
+    run: (bridge) => bridge.listSnapshots()
+  },
+
+  deleteSnapshot: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'deleteSnapshot',
+        description: '删除指定快照（仅删快照记录，不影响当前项目）。',
+        parameters: {
+          type: 'object',
+          properties: {
+            snapshotId: { type: 'string', description: '要删除的快照 id' }
+          },
+          required: ['snapshotId'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.deleteSnapshot(args.snapshotId)
+  },
+
+  exportSnapshot: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'exportSnapshot',
+        description: '获取快照导出信息（文件名/大小）。真正下载由用户在快照列表中操作，本工具不会触发浏览器下载。',
+        parameters: {
+          type: 'object',
+          properties: {
+            snapshotId: { type: 'string', description: '要导出的快照 id' }
+          },
+          required: ['snapshotId'],
+          additionalProperties: false
+        }
+      }
+    },
+    run: (bridge, args) => bridge.exportSnapshot(args.snapshotId)
   },
 
   // ============ M2：完整底层能力（写积木 / 自定义积木 / 造型 / 变量 / 舞台 / 扩展） ============
@@ -696,7 +752,7 @@ export function getToolNames() {
 /**
  * 项目活动工具集合：调用其中任一工具即代表 Agent 正在读取/操作项目内容，
  * 用于驱动 UI 接管横幅显示（ChatSession._projectActive → onProjectActivity → 横条 visible）。
- * 按本文件实际注册的工具逐一核对：排除纯对话通用工具 askUser，其余 20 个均涉及项目读写/查看。
+ * 排除纯对话通用工具 askUser，其余均涉及项目读写/查看/快照管理。
  */
 export const PROJECT_TOOL_NAMES = new Set([
   'captureProjectContent',
@@ -708,6 +764,9 @@ export const PROJECT_TOOL_NAMES = new Set([
   'captureStage',
   'createSnapshot',
   'restoreSnapshot',
+  'listSnapshots',
+  'deleteSnapshot',
+  'exportSnapshot',
   'getStageState',
   'setBlockField',
   'setBlockMutation',

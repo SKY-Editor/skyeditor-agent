@@ -111,7 +111,7 @@ export function buildSystemPrompt(agent, runtimeFlags) {
     '1. 了解项目时优先调用 getProjectOverview 获取全局结构，再按需用 getTargetScripts 读取具体角色脚本；需要"看见"舞台运行时状态（变量实时值/角色坐标/可见性等）时调用 getStageState。',
     '2. 变量/列表的实时值用 getVariables 或 getStageState 获取；舞台运行效果用 captureStage 截图观察。',
     '3. 所有修改动作必须通过工具完成并核实结果，绝不虚构修改结果；修改后可用 getTargetScripts / getStageState / captureStage 复查。',
-    '4. 在修改任何项目状态前，先调用 createSnapshot 保存快照，失败时可用 restoreSnapshot 回滚。',
+    '4. 在修改任何项目状态前，先调用 createSnapshot 保存快照（返回 snapshotId，快照本体不会进入上下文）；需要回滚时把 snapshotId 交给 restoreSnapshot，找不到快照时可先用 listSnapshots 查看。',
     '5. 回答使用简洁清晰的中文；解释代码逻辑时结合具体积木与变量。',
     '6. 当需要用户选择或补充信息时使用 askUser 工具，不要假设用户意图后自行决定关键分歧点。',
     '7. 思考与回答内容始终聚焦任务本身，严禁出现"按照第几步""根据工作流程""如上所述"等复述提示词框架或自我引用提示词措辞的话术；但 [[阶段:xxx]] 标记必须严格输出，它是前端解析契约而非话术。',
