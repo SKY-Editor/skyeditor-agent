@@ -142,7 +142,8 @@ export function composeUserContent(text, attachments, vision) {
 
   const parts = [{ type: 'text', text: body || '（用户未输入文字，仅上传了附件）' }];
   images.forEach(a => {
-    if (a.dataUrl) parts.push({ type: 'image_url', image_url: { url: a.dataUrl } });
+    const url = a.dataUrl || a.preview;
+    if (url) parts.push({ type: 'image_url', image_url: { url } });
   });
   return parts;
 }

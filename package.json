@@ -8,7 +8,8 @@
     "build": "webpack --mode production",
     "build:sync": "npm run build && node scripts/sync-build.mjs",
     "sync": "node scripts/sync-build.mjs",
-    "test": "node --experimental-default-type=module --test tests/stageRouter.test.mjs tests/toolResult.test.mjs tests/historySummary.test.mjs tests/bridge.test.mjs tests/storage.test.mjs"
+    "test": "node --experimental-default-type=module --test tests/stageRouter.test.mjs tests/toolResult.test.mjs tests/historySummary.test.mjs tests/bridge.test.mjs tests/storage.test.mjs",
+    "test:v3": "node --experimental-default-type=module --test tests/v3/contracts.test.mjs tests/v3/context.test.mjs tests/v3/model.test.mjs tests/v3/tool-loop.test.mjs tests/v3/source.test.mjs tests/v3/ui.test.mjs tests/v3/workspace.test.mjs tests/v3/session.test.mjs tests/v3/window.test.mjs tests/v3/editor.test.mjs tests/v3/permissions.test.mjs tests/v3/agentProjects.test.mjs tests/v3/utility.test.mjs"
   },
   "keywords": [
     "sky-editor",

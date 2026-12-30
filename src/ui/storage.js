@@ -26,7 +26,9 @@ export const STORAGE_KEYS = {
   // 数据版本号（新增键，旧版本没有）
   schema: 'skyeditor-agent-schema-version',
   // 脏数据隔离区：解析失败或形状不可用时，原始字符串备份到这里，绝不静默丢弃
-  quarantine: 'skyeditor-agent-quarantine'
+  quarantine: 'skyeditor-agent-quarantine',
+  // 启动页默认值迁移标记（旧版默认 last → 新版默认 newchat，只自动迁移一次）
+  startPageDefaultMigration: 'skyeditor-agent-startpage-newchat-v1'
 };
 
 export const DEFAULT_AGENT = {
@@ -36,15 +38,15 @@ export const DEFAULT_AGENT = {
   modelName: 'deepseek-chat',
   deepThinkSupported: false,
   namingLanguage: 'auto',
-  // 默认启动页：last = 继续上次会话（默认）；home = 打开首页；picker = 选择会话
-  startPage: 'last',
+  // 默认启动页：newchat = 新建会话（默认）；home = 首页信息流；last = 继续上次会话；picker = 选择会话
+  startPage: 'newchat',
   // 首次见面提示：仅当用户第一次创建会话并成功发出第一条消息后才置真并永久保留
   firstMeetDone: false
 };
 
 const PROVIDER_IDS = ['deepseek', 'openai', 'zhipu', 'moonshot', 'qwen', 'custom'];
 const NAMING_LANGS = ['auto', 'zh', 'en', 'mixed'];
-export const START_PAGES = ['home', 'last', 'picker'];
+export const START_PAGES = ['newchat', 'home', 'last', 'picker'];
 const BLOCK_TYPES = ['reasoning', 'tool', 'askuser'];
 // 自动命名标题上限（LLM 侧仍按 ≤10 字生成）；用户手动重命名放宽到 40 字，
 // 两者共用同一套归一逻辑，避免重命名后的长标题在下次刷新被截断丢失。
@@ -300,6 +302,22 @@ export function loadAgentState() {
 
   const agentRaw = safeRead(STORAGE_KEYS.config, null);
   const agent = sanitizeAgent(agentRaw.value);
+  // 旧版默认 startPage='last' 会随配置一起落盘，无法区分「显式选择上次会话」与「沿用旧默认」；
+  // 通过一次性迁移标记把旧默认切到新版默认 'newchat'，之后用户手动改回 last 会永久保留。
+  let migratedStartPage = false;
+  try {
+    const migrationDone = typeof localStorage !== 'undefined'
+      && localStorage.getItem(STORAGE_KEYS.startPageDefaultMigration) === '1';
+    if (!migrationDone) {
+      if (agentRaw.ok && agentRaw.value && typeof agentRaw.value === 'object' && agentRaw.value.startPage === 'last') {
+        agent.startPage = 'newchat';
+        migratedStartPage = true;
+        notes.push('config: 默认启动页已从 last 迁移为 newchat');
+      }
+      rawSet(STORAGE_KEYS.startPageDefaultMigration, '1');
+    }
+  } catch (e) { /* 存储不可用时忽略，本次按新默认运行 */ }
+  if (migratedStartPage) rawSet(STORAGE_KEYS.config, JSON.stringify(agent));
   if (agentRaw.ok && JSON.stringify(agentRaw.value) !== JSON.stringify(agent)) notes.push('config: 字段被校验纠正');
 
   const flagsRaw = safeRead(STORAGE_KEYS.flags, null);

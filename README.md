@@ -21,14 +21,16 @@ SKY Editor 专属 AI 助手（测试阶段仓库）。
 
 ```
 src/
-├── ui/         AI 窗口 UI（AIWindow / 会话列表 / 聊天区 / 输入框 / 设置）
+├── ui/         Agent 逻辑模块（attachments / historySummary / stageRouter / storage / textSafe）
+│   └── v4/     Agent 窗口 UI（AgentApp 根壳 / Sidebar / Composer / Messages / RightPanel / SettingsDialog / Screens / 概览 / 模型接入 / v3 对话 / UiCard / theme.css / primitives）
+├── v3/         Agent v3 内核（Host / Kernel / 上下文 / Token 计量 / 模型注册表 / Runtime / 通道 / 会话持久化）
 ├── llm/        LLM 接入层（多服务商适配 / SSE 流式 / 思维链提取）
 ├── bridge/     编辑器桥接层（封装 vm / Blockly / Redux / 快照仓库）
 ├── tools/      AI 工具集（读积木 / 写积木 / 造型 / 舞台 / 扩展 / 快照 / 记忆）
 ├── prompts/    提示词系统（操作手册 + 动态项目状态 + 动态积木定义）
 └── memory/     记忆存储（规划中，当前为空）
 scripts/        构建与同步脚本（sync-build.mjs）
-tests/          Node 内置测试（stageRouter / toolResult / historySummary / bridge）
+tests/          Node 内置测试（stageRouter / toolResult / historySummary / bridge；v3/ 内核契约与链路）
 docs/           开发文档（规划中，当前为空）
 ```
 

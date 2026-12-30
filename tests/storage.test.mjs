@@ -18,11 +18,12 @@ test('sanitizeAgent：非法输入回退默认值', () => {
   assert.equal(a.provider, DEFAULT_AGENT.provider);
   assert.equal(a.modelName, DEFAULT_AGENT.modelName);
   assert.equal(a.startPage, DEFAULT_AGENT.startPage);
+  assert.equal(DEFAULT_AGENT.startPage, 'newchat');
 
   const b = sanitizeAgent({ provider: 'unknown', modelName: '', startPage: 'bad' });
   assert.equal(b.provider, DEFAULT_AGENT.provider);
   assert.equal(b.modelName, DEFAULT_AGENT.modelName);
-  assert.equal(b.startPage, DEFAULT_AGENT.startPage);
+  assert.equal(b.startPage, 'newchat');
 });
 
 test('sanitizeAgent：合法值保留', () => {
