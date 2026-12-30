@@ -19,7 +19,7 @@
   ],
   "license": "LGPL-3.0",
   "dependencies": {
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.0",
     "marked": "^18.1.1",
     "react": "^18.2.0",
     "react-dom": "^18.2.0"
